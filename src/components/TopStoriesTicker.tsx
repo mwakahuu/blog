@@ -1,12 +1,13 @@
 import React, { useRef } from 'react';
-import { Post } from '../types';
+import { Post, ViewMode } from '../types';
 
 interface TopStoriesTickerProps {
   posts: Post[];
   onSelectPost: (post: Post) => void;
+  onNavigate: (view: ViewMode) => void;
 }
 
-export const TopStoriesTicker: React.FC<TopStoriesTickerProps> = ({ posts, onSelectPost }) => {
+export const TopStoriesTicker: React.FC<TopStoriesTickerProps> = ({ posts, onSelectPost, onNavigate }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   // We highlight the 4 top stories from the screenshot
@@ -29,8 +30,26 @@ export const TopStoriesTicker: React.FC<TopStoriesTickerProps> = ({ posts, onSel
     <div className="bg-white border-b border-slate-200 shadow-xs select-none">
       <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 py-3">
         <div className="flex items-stretch bg-slate-50 border border-slate-200 overflow-hidden">
+          {/* Mobile page shortcuts use the same red badge styling. */}
+          <div className="flex shrink-0 items-stretch gap-1 md:hidden">
+            <button
+              type="button"
+              onClick={() => onNavigate('articles')}
+              className="flex items-center justify-center bg-[#dc2626] px-3 py-2.5 font-condensed text-xs font-bold uppercase tracking-wider text-white"
+            >
+              Hadithi
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('gallery')}
+              className="flex items-center justify-center bg-[#dc2626] px-3 py-2.5 font-condensed text-xs font-bold uppercase tracking-wider text-white"
+            >
+              Picha
+            </button>
+          </div>
+
           {/* Top Stories Red Badge */}
-          <div className="bg-[#dc2626] text-white px-5 sm:px-6 py-2.5 flex items-center justify-center font-bold text-xs sm:text-sm tracking-wider uppercase shrink-0 font-condensed">
+          <div className="hidden shrink-0 items-center justify-center bg-[#dc2626] px-5 py-2.5 font-condensed text-xs font-bold uppercase tracking-wider text-white sm:px-6 sm:text-sm md:flex">
             Top Stories
           </div>
 

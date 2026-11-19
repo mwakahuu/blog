@@ -22,15 +22,18 @@ import { VideosPage } from './components/VideosPage';
 import { ArticlesPage } from './components/ArticlesPage';
 import { PhotoGalleryPage } from './components/PhotoGalleryPage';
 import { AdminPanelPage } from './components/AdminPanelPage';
+import { PremiumAccountModal } from './components/PremiumAccountModal';
 import { Footer } from './components/Footer';
 import { BannerAd } from './components/BannerAds';
 import { SearchModal, SubscribeModal, AdInfoModal } from './components/Modals';
 import {
   fetchAdminVideos,
   fetchAdminSession,
+  fetchAccountSession,
   fetchContent,
   importLegacyContent,
   loginAdmin,
+  logoutAccount,
   logoutAdmin,
   removeGalleryImage,
   removePost,
@@ -43,6 +46,7 @@ import {
   saveVideo,
   setFeaturedVideo as saveFeaturedVideo,
   type LegacyContent,
+  type AccountUser,
 } from './contentStore';
 
 const LEGACY_STORAGE_KEYS = {
@@ -92,6 +96,9 @@ export default function App() {
   const [requestedVideoId, setRequestedVideoId] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
+  const [accountUser, setAccountUser] = useState<AccountUser | null>(null);
+  const [accountLoading, setAccountLoading] = useState(true);
+  const [accountError, setAccountError] = useState('');
   const [contentLoading, setContentLoading] = useState(true);
   const [contentError, setContentError] = useState('');
 
@@ -137,6 +144,23 @@ export default function App() {
         if (active) setAuthLoading(false);
       });
 
+    fetchAccountSession()
+      .then((session) => {
+        if (active) {
+          setAccountUser(session.authenticated && session.username ? { username: session.username } : null);
+          setAccountError('');
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setAccountUser(null);
+          setAccountError(error instanceof Error ? error.message : 'Unable to check account session.');
+        }
+      })
+      .finally(() => {
+        if (active) setAccountLoading(false);
+      });
+
     return () => {
       active = false;
     };
@@ -166,6 +190,7 @@ export default function App() {
   // Modals state
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isSubscribeOpen, setIsSubscribeOpen] = useState(false);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [isAdInfoOpen, setIsAdInfoOpen] = useState(false);
 
   // Navigation handlers
@@ -316,6 +341,21 @@ export default function App() {
     setAdminVideos([]);
   };
 
+  const handleAccountAuthenticated = (account: AccountUser) => {
+    setAccountUser(account);
+    setAccountError('');
+  };
+
+  const handleAccountSignOut = async () => {
+    try {
+      await logoutAccount();
+      setAccountUser(null);
+      setAccountError('');
+    } catch (error) {
+      setAccountError(error instanceof Error ? error.message : 'Unable to sign out.');
+    }
+  };
+
   return (
     <div className="app-shell min-h-screen flex flex-col font-sans" data-theme={theme}>
       <div className="theme-switch-bar">
@@ -339,12 +379,15 @@ export default function App() {
       {currentView !== 'admin' && (
         <>
           <TopBar
-            onOpenSubscribe={() => setIsSubscribeOpen(true)}
-            onNavigateHome={() => handleNavigate('home')}
+            onOpenAccount={() => setIsAccountModalOpen(true)}
+            accountUsername={accountUser?.username}
           />
           <Header
             onNavigateHome={() => handleNavigate('home')}
             onAdClick={() => setIsAdInfoOpen(true)}
+            accountUsername={accountUser?.username}
+            accountError={accountError}
+            onAccountSignOut={() => void handleAccountSignOut()}
           />
           <NavBar
             currentView={currentView}
@@ -354,6 +397,7 @@ export default function App() {
           <TopStoriesTicker
             posts={posts}
             onSelectPost={handleSelectPost}
+            onNavigate={handleNavigate}
           />
         </>
       )}
@@ -377,7 +421,7 @@ export default function App() {
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
-                  {videos.slice(0, 5).map((video) => (
+                  {videos.slice(0, 12).map((video) => (
                     <button
                       key={video.id}
                       type="button"
@@ -582,6 +626,10 @@ export default function App() {
           <VideosPage
             videos={videos}
             initialVideoId={requestedVideoId ?? undefined}
+            account={accountUser}
+            accountLoading={accountLoading}
+            accountError={accountError}
+            onAccountAuthenticated={handleAccountAuthenticated}
           />
         )}
 
@@ -684,6 +732,13 @@ export default function App() {
             isOpen={isSubscribeOpen}
             onClose={() => setIsSubscribeOpen(false)}
           />
+          {isAccountModalOpen && (
+            <PremiumAccountModal
+              onClose={() => setIsAccountModalOpen(false)}
+              onAuthenticated={handleAccountAuthenticated}
+              accountError={accountError}
+            />
+          )}
           <AdInfoModal
             isOpen={isAdInfoOpen}
             onClose={() => setIsAdInfoOpen(false)}

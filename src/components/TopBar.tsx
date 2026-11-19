@@ -11,14 +11,14 @@ const darEsSalaamDateTime = new Intl.DateTimeFormat('en-US', {
   timeZoneName: 'short',
 });
 
-const WHATSAPP_CHANNEL_URL = 'https://whatsapp.com/channel/0029Vb8XtQJ4IBhDcxVRDI2i';
+const WHATSAPP_CHANNEL_URL = 'https://whatsapp.com/channel/0029Vb9CBzrGE56jETlJfK1w';
 
 interface TopBarProps {
-  onOpenSubscribe: () => void;
-  onNavigateHome: () => void;
+  onOpenAccount: () => void;
+  accountUsername?: string;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({ onOpenSubscribe }) => {
+export const TopBar: React.FC<TopBarProps> = ({ onOpenAccount, accountUsername }) => {
   const [currentDateTime, setCurrentDateTime] = useState(() => darEsSalaamDateTime.format(new Date()));
 
   useEffect(() => {
@@ -106,15 +106,15 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenSubscribe }) => {
           </div>
         </div>
 
-        {/* Right: Subscribe Button */}
-        <div>
+        {!accountUsername && (
           <button
-            onClick={onOpenSubscribe}
+            type="button"
+            onClick={onOpenAccount}
             className="bg-red-600 hover:bg-red-700 text-white font-semibold px-4 py-1 text-xs tracking-wider transition-colors cursor-pointer uppercase shadow-sm"
           >
-            Subscribe
+            Login
           </button>
-        </div>
+        )}
       </div>
     </div>
   );

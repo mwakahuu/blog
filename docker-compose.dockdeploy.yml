@@ -11,6 +11,7 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       PALMPESA_API_TOKEN: ${PALMPESA_API_TOKEN:-}
+      PALMPESA_SIGNING_SECRET: ${PALMPESA_SIGNING_SECRET:-}
       APP_BASE_URL: ${APP_BASE_URL:-https://wakubwa.chombezo.online}
       PALMPESA_CALLBACK_URL: ${PALMPESA_CALLBACK_URL:-https://wakubwa.chombezo.online/api/webhook/palmpesa}
       PALMPESA_CUSTOMER_EMAIL: ${PALMPESA_CUSTOMER_EMAIL:-daviskavenuke@gmail.com}

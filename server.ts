@@ -1,9 +1,9 @@
-import 'dotenv/config';
-
+import bcrypt from 'bcryptjs';
 import Database from 'better-sqlite3';
+import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import { createServer as createHttpServer } from 'node:http';
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import path from 'node:path';
@@ -28,6 +28,7 @@ import {
 import type { Comment, GalleryImage, Post, ShopProduct, VideoItem } from './src/types';
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.join(projectRoot, '.env') });
 const databasePath = path.resolve(process.env.DB_PATH || path.join(projectRoot, 'data', 'blog.sqlite'));
 mkdirSync(path.dirname(databasePath), { recursive: true });
 
@@ -82,6 +83,13 @@ if (!dismissedPaymentsMigration) {
     database.prepare('insert into schema_migrations (version, applied_at) values (?, ?)').run(2, Date.now());
   })();
 }
+const userAccountsMigration = database.prepare('select version from schema_migrations where version = ?').get(3);
+if (!userAccountsMigration) {
+  database.transaction(() => {
+    database.exec(readFileSync(path.join(projectRoot, 'migrations', '003_user_accounts.sql'), 'utf-8'));
+    database.prepare('insert into schema_migrations (version, applied_at) values (?, ?)').run(3, Date.now());
+  })();
+}
 database.prepare('update posts set created_at = created_at * 1000 where created_at < 100000000000').run();
 
 const insertVideo = database.prepare('insert into videos (id, data) values (?, ?)');
@@ -102,51 +110,6 @@ const seedDefaults = database.transaction(() => {
 });
 seedDefaults();
 
-const updateVideoChannelBrand = database.transaction(() => {
-  const migrationKey = 'video_channel_brand_updated';
-  if (database.prepare('select value from app_settings where key = ?').get(migrationKey)) return;
-
-  const existingVideos = database.prepare('select id, data from videos').all() as Array<{ id: string; data: string }>;
-  const updateVideo = database.prepare('update videos set data = ? where id = ?');
-  for (const existing of existingVideos) {
-    const video = JSON.parse(existing.data) as VideoItem;
-    if (video.channelName === 'MagazineSpare TV Broadcast') {
-      updateVideo.run(JSON.stringify({ ...video, channelName: 'Chombezo Videos' }), existing.id);
-    }
-  }
-  database.prepare('insert into app_settings (key, value) values (?, ?)').run(migrationKey, 'true');
-});
-updateVideoChannelBrand();
-
-const replaceVideoCatalog = database.transaction(() => {
-  const migrationKey = 'storage_video_catalog_replaced';
-  if (database.prepare('select value from app_settings where key = ?').get(migrationKey)) return;
-
-  const existingVideos = database.prepare('select id, data from videos order by rowid asc')
-    .all() as Array<{ id: string; data: string }>;
-  const updateVideo = database.prepare('update videos set data = ? where id = ?');
-  const deleteVideo = database.prepare('delete from videos where id = ?');
-
-  for (const [index, video] of SEEDED_VIDEOS.entries()) {
-    const existing = existingVideos[index];
-    if (existing) {
-      const existingVideo = JSON.parse(existing.data) as VideoItem;
-      updateVideo.run(JSON.stringify({
-        ...existingVideo,
-        videoUrl: video.videoUrl,
-        isPremium: video.isPremium,
-      }), existing.id);
-    } else {
-      insertVideo.run(video.id, JSON.stringify(video));
-    }
-  }
-  for (const existing of existingVideos.slice(SEEDED_VIDEOS.length)) {
-    deleteVideo.run(existing.id);
-  }
-  database.prepare('insert into app_settings (key, value) values (?, ?)').run(migrationKey, 'true');
-});
-replaceVideoCatalog();
-
 const seedDefaultProducts = database.transaction(() => {
   const initialized = database.prepare('select value from app_settings where key = ?').get('default_products_seeded');
   if (initialized) return;
@@ -163,8 +126,11 @@ seedDefaultProducts();
 const app = express();
 const httpServer = createHttpServer(app);
 const sessions = new Map<string, number>();
+const rawRequestBodies = new WeakMap<object, Buffer>();
 const sessionCookie = 'blog_admin_session';
+const userSessionCookie = 'blog_user_session';
 const sessionLifetimeMs = 12 * 60 * 60 * 1000;
+const userSessionLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 const secureCookie = process.env.NODE_ENV === 'production';
 if (
   secureCookie &&
@@ -186,6 +152,7 @@ app.use((_request, response, next) => {
 });
 app.use('/api', express.json({
   limit: '1mb',
+  verify: (request, _response, body) => rawRequestBodies.set(request, Buffer.from(body)),
 }));
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -198,6 +165,74 @@ const readCookie = (request: Request, name: string): string | undefined => {
   const entry = request.headers.cookie?.split(';').map((part) => part.trim())
     .find((part) => part.startsWith(`${name}=`));
   return entry ? entry.slice(name.length + 1) : undefined;
+};
+
+type AccountSession = {
+  user: { id: string; username: string };
+  sessionId: string;
+  token: string;
+  expiresAt: number;
+};
+
+const hashUserToken = (token: string) => createHash('sha256').update(token).digest('hex');
+const usernamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{3,31}$/;
+const minimumPasswordLength = 4;
+const maximumPasswordLength = 10;
+const maximumPasswordBytes = 72;
+const dummyPasswordHash = '$2b$12$OCZZojY30.1z9xJ8phJV0ORN9UL0u5Dpk3J9fja/JT.QpZgwx6s/u';
+
+const getAccountSession = (request: Request): AccountSession | null => {
+  const token = readCookie(request, userSessionCookie);
+  if (!token) return null;
+  const row = database.prepare(`
+    select s.id as session_id, s.expires_at, u.id as user_id, u.username
+    from user_sessions s join users u on u.id = s.user_id
+    where s.token_hash = ? and u.status = 'active'
+  `).get(hashUserToken(token)) as {
+    session_id: string;
+    expires_at: number;
+    user_id: string;
+    username: string;
+  } | undefined;
+  if (!row || row.expires_at <= Date.now()) return null;
+  return {
+    user: { id: row.user_id, username: row.username },
+    sessionId: row.session_id,
+    token,
+    expiresAt: row.expires_at,
+  };
+};
+
+const setUserSessionCookie = (response: Response, token: string, expiresAt: number) => {
+  const maxAge = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
+  response.setHeader(
+    'Set-Cookie',
+    `${userSessionCookie}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secureCookie ? '; Secure' : ''}`,
+  );
+};
+
+const clearUserSessionCookie = (response: Response) => {
+  response.setHeader(
+    'Set-Cookie',
+    [
+      `${userSessionCookie}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureCookie ? '; Secure' : ''}`,
+      `${PREMIUM_SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureCookie ? '; Secure' : ''}`,
+    ],
+  );
+};
+
+const createUserSession = (userId: string, response: Response) => {
+  const token = randomBytes(32).toString('base64url');
+  const now = Date.now();
+  const expiresAt = now + userSessionLifetimeMs;
+  database.transaction(() => {
+    database.prepare('delete from user_sessions where expires_at <= ?').run(now);
+    database.prepare(`
+      insert into user_sessions (id, user_id, token_hash, created_at, expires_at)
+      values (?, ?, ?, ?, ?)
+    `).run(randomUUID(), userId, hashUserToken(token), now, expiresAt);
+  })();
+  setUserSessionCookie(response, token, expiresAt);
 };
 
 const requireAdmin: RequestHandler = (request, response, next) => {
@@ -331,7 +366,11 @@ type PaymentRow = {
   provider_transaction_id: string | null;
   amount_tzs: number;
   status: string;
+  provider_status: string | null;
+  created_at: number;
   browser_session_id: string | null;
+  user_id: string | null;
+  phone_number: string | null;
   entitlement_id: string | null;
 };
 
@@ -361,32 +400,172 @@ const getActiveEntitlement = (session: PremiumSessionRow | null) => {
   return entitlement ?? null;
 };
 
+const getActiveUserEntitlement = (userId: string | null | undefined) => {
+  if (!userId) return null;
+  const now = Date.now();
+  const entitlement = database.prepare(`
+    select id, starts_at, expires_at, status from entitlements
+    where user_id = ? and status = 'active' and starts_at <= ? and expires_at > ?
+    order by expires_at desc limit 1
+  `).get(userId, now, now) as
+    { id: string; starts_at: number; expires_at: number; status: string } | undefined;
+  return entitlement ?? null;
+};
+
+const getRequestEntitlement = (request: Request) => {
+  const account = getAccountSession(request);
+  return account
+    ? getActiveUserEntitlement(account.user.id)
+    : getActiveEntitlement(getPremiumSession(request)?.session ?? null);
+};
+
 const setPremiumCookie = (response: Response, token: string, expiresAt: number) => {
   response.setHeader('Set-Cookie', premiumCookie(token, expiresAt - Date.now()));
 };
 
-const sameOriginPaymentRequest: RequestHandler = (request, response, next) => {
+const sameOriginBrowserRequest: RequestHandler = (request, response, next) => {
   const originHeader = request.get('origin');
   try {
     const expectedHost = request.get('host');
     const origin = originHeader ? new URL(originHeader) : null;
     const validProtocol = origin && (secureCookie ? origin.protocol === 'https:' : ['http:', 'https:'].includes(origin.protocol));
     if (!origin || !validProtocol || origin.host !== expectedHost) {
-      response.status(403).json({ error: 'Payment request origin could not be verified.' });
+      response.status(403).json({ error: 'Request origin could not be verified.' });
       return;
     }
   } catch {
-    response.status(403).json({ error: 'Payment request origin could not be verified.' });
+    response.status(403).json({ error: 'Request origin could not be verified.' });
     return;
   }
   next();
 };
 
+const authAttempts = new Map<string, number[]>();
+const limitAccountAttempts = (action: string, maximum: number): RequestHandler => (request, response, next) => {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const key = `${action}:${request.ip || 'unknown'}`;
+  const attempts = (authAttempts.get(key) ?? []).filter((time) => now - time < windowMs);
+  if (attempts.length >= maximum) {
+    response.status(429).json({ error: 'Too many attempts. Please wait before trying again.' });
+    return;
+  }
+  attempts.push(now);
+  authAttempts.set(key, attempts);
+  if (authAttempts.size > 10_000) {
+    for (const [attemptKey, timestamps] of authAttempts) {
+      if (timestamps.every((time) => now - time >= windowMs)) authAttempts.delete(attemptKey);
+    }
+  }
+  next();
+};
+
+app.get('/api/account/session', (request, response) => {
+  response.setHeader('Cache-Control', 'private, no-store');
+  const account = getAccountSession(request);
+  response.json(account
+    ? { authenticated: true, username: account.user.username }
+    : { authenticated: false, username: null });
+});
+
+app.post('/api/account/register', sameOriginBrowserRequest, limitAccountAttempts('register', 10), async (request, response) => {
+  const body = isRecord(request.body) ? request.body : {};
+  const username = typeof body.username === 'string' ? body.username.trim() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+  if (!usernamePattern.test(username)) {
+    response.status(400).json({
+      error: 'Username must be 4–32 characters, start with a letter or number, and use letters, numbers, dots, underscores, or hyphens.',
+    });
+    return;
+  }
+  if (
+    password.length < minimumPasswordLength ||
+    password.length > maximumPasswordLength ||
+    Buffer.byteLength(password, 'utf8') > maximumPasswordBytes
+  ) {
+    response.status(400).json({ error: 'Password must be 4 to 10 characters.' });
+    return;
+  }
+  if (confirmPassword !== password) {
+    response.status(400).json({ error: 'Passwords do not match.' });
+    return;
+  }
+
+  const normalizedUsername = username.toLowerCase();
+  if (database.prepare('select 1 from users where username_normalized = ?').get(normalizedUsername)) {
+    response.status(409).json({
+      error: 'This username is already taken. Please choose another username or log in.',
+    });
+    return;
+  }
+  try {
+    const passwordHash = await bcrypt.hash(password, 12);
+    database.prepare(`
+      insert into users (id, username, username_normalized, password_hash, status, created_at, updated_at)
+      values (?, ?, ?, ?, 'active', ?, ?)
+    `).run(randomUUID(), username, normalizedUsername, passwordHash, Date.now(), Date.now());
+    response.status(201).json({
+      message: 'Your account has been created successfully. Please log in to continue.',
+    });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      response.status(409).json({
+        error: 'This username is already taken. Please choose another username or log in.',
+      });
+      return;
+    }
+    console.error('[account-error] Registration failed.', error instanceof Error ? error.message : 'Unknown error.');
+    response.status(500).json({ error: 'Unable to create your account right now. Please try again.' });
+  }
+});
+
+app.post('/api/account/login', sameOriginBrowserRequest, limitAccountAttempts('login', 8), async (request, response) => {
+  const body = isRecord(request.body) ? request.body : {};
+  const username = typeof body.username === 'string' ? body.username.trim() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (!usernamePattern.test(username) || Buffer.byteLength(password, 'utf8') > maximumPasswordBytes) {
+    response.status(401).json({ error: 'Invalid username or password.' });
+    return;
+  }
+  const account = database.prepare(`
+    select id, username, password_hash from users
+    where username_normalized = ? and status = 'active'
+  `).get(username.toLowerCase()) as {
+    id: string;
+    username: string;
+    password_hash: string;
+  } | undefined;
+  let matches: boolean;
+  try {
+    matches = await bcrypt.compare(password, account?.password_hash ?? dummyPasswordHash);
+  } catch (error) {
+    console.error('[account-error] Password verification failed.', error instanceof Error ? error.message : 'Unknown error.');
+    response.status(500).json({ error: 'Unable to sign in right now. Please try again.' });
+    return;
+  }
+  if (!account || !matches) {
+    response.status(401).json({ error: 'Invalid username or password.' });
+    return;
+  }
+  createUserSession(account.id, response);
+  response.setHeader('Cache-Control', 'private, no-store');
+  response.json({ authenticated: true, username: account.username });
+});
+
+app.post('/api/account/logout', sameOriginBrowserRequest, (request, response) => {
+  const token = readCookie(request, userSessionCookie);
+  if (token) database.prepare('delete from user_sessions where token_hash = ?').run(hashUserToken(token));
+  clearUserSessionCookie(response);
+  response.json({ authenticated: false });
+});
+
 const paymentAttempts = new Map<string, number[]>();
 const limitPaymentCreation: RequestHandler = (request, response, next) => {
   const now = Date.now();
+  const account = getAccountSession(request);
   const session = getPremiumSession(request);
-  const key = session?.session.id || request.ip || 'unknown';
+  const key = account?.user.id || session?.session.id || request.ip || 'unknown';
   const recentAttempts = (paymentAttempts.get(key) || []).filter((time) => now - time < 60_000);
   if (recentAttempts.length >= 5) {
     response.status(429).json({ error: 'Too many payment attempts. Please wait a minute and try again.' });
@@ -394,6 +573,11 @@ const limitPaymentCreation: RequestHandler = (request, response, next) => {
   }
   recentAttempts.push(now);
   paymentAttempts.set(key, recentAttempts);
+  if (paymentAttempts.size > 10_000) {
+    for (const [attemptKey, timestamps] of paymentAttempts) {
+      if (timestamps.every((time) => now - time >= 60_000)) paymentAttempts.delete(attemptKey);
+    }
+  }
   next();
 };
 
@@ -402,19 +586,44 @@ type PalmPesaPayment = {
   order_id: string;
   status: string;
   amount: number;
-  currency: 'TZS';
+  currency: string;
 };
+
+const PALMPESA_CALLBACK_PATH = '/api/webhook/palmpesa';
 
 const getPalmPesaConfig = () => {
   const token = process.env.PALMPESA_API_TOKEN?.trim();
-  const appBaseUrl = process.env.APP_BASE_URL?.trim() || 'https://wakubwa.chombezo.online';
-  const callbackUrl = process.env.PALMPESA_CALLBACK_URL?.trim() ||
-    new URL('/api/webhook/palmpesa', appBaseUrl).toString();
   const customerEmail = process.env.PALMPESA_CUSTOMER_EMAIL?.trim() ||
     'daviskavenuke@gmail.com';
   const customerName = process.env.PALMPESA_CUSTOMER_NAME?.trim() || 'Juma Hassan Shaibu';
-  if (!token) return null;
-  return { token, callbackUrl, customerEmail, customerName };
+  let parsedCallback: URL;
+  try {
+    const appBaseUrl = process.env.APP_BASE_URL?.trim() || 'https://wakubwa.chombezo.online';
+    const callbackUrl = process.env.PALMPESA_CALLBACK_URL?.trim() ||
+      new URL('/api/webhook/palmpesa', appBaseUrl).toString();
+    parsedCallback = new URL(callbackUrl);
+  } catch {
+    return null;
+  }
+  if (
+    !token ||
+    parsedCallback.protocol !== 'https:' ||
+    parsedCallback.username ||
+    parsedCallback.password ||
+    parsedCallback.pathname !== PALMPESA_CALLBACK_PATH ||
+    parsedCallback.search ||
+    parsedCallback.hash ||
+    parsedCallback.hostname === 'localhost' ||
+    parsedCallback.hostname.endsWith('.localhost') ||
+    parsedCallback.hostname.endsWith('.local')
+  ) return null;
+  return {
+    token,
+    callbackUrl: parsedCallback.toString(),
+    customerEmail,
+    customerName,
+    signingSecret: process.env.PALMPESA_SIGNING_SECRET?.trim() || null,
+  };
 };
 
 const palmPesaHeaders = (token: string) => ({
@@ -423,7 +632,7 @@ const palmPesaHeaders = (token: string) => ({
   'Content-Type': 'application/json',
 });
 
-const PALMPESA_BASE_URL = 'https://palmpesa.drmlelwa.co.tz';
+const PALMPESA_BASE_URL = 'https://palmpesa.co.tz/api/v2/async';
 const PALMPESA_STATUS_CHECK_INTERVAL_MS = 15_000;
 const lastPalmPesaStatusChecks = new Map<string, number>();
 
@@ -435,28 +644,43 @@ class PalmPesaOrderNotFoundError extends Error {
 }
 
 const isPalmPesaPendingStatus = (status: string) =>
-  ['INITIATING', 'PENDING', 'PENDING_API_CHECK', 'PROCESSING', 'AMBIGUOUS'].includes(status);
+  ['INITIATING', 'PENDING', 'AMBIGUOUS'].includes(status);
 
-const readPalmPesaStatus = async (orderId: string, token: string): Promise<string> => {
-  const result = await fetch(`${PALMPESA_BASE_URL}/api/order-status`, {
-    method: 'POST',
+const readPalmPesaPayment = async (
+  orderId: string,
+  token: string,
+  timeoutMs = 8_000,
+): Promise<PalmPesaPayment> => {
+  const result = await fetch(`${PALMPESA_BASE_URL}/payments/${encodeURIComponent(orderId)}`, {
     headers: palmPesaHeaders(token),
-    body: JSON.stringify({ order_id: orderId }),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const body: unknown = await result.json().catch(() => null);
   if (result.status === 404) throw new PalmPesaOrderNotFoundError();
   if (!result.ok) {
-    throw new Error(`PalmPesa order-status request failed (${result.status}).`);
+    throw new Error(`PalmPesa payment status request failed (${result.status}).`);
   }
-  if (!isRecord(body) || !Array.isArray(body.data)) {
+  if (!isRecord(body) || body.success !== true || !isRecord(body.data)) {
     throw new Error('PalmPesa payment status response is invalid.');
   }
-  const firstResult = body.data[0];
-  if (!isRecord(firstResult) || typeof firstResult.payment_status !== 'string') {
+  const data = body.data;
+  if (
+    typeof data.transaction_id !== 'string' ||
+    typeof data.order_id !== 'string' ||
+    typeof data.status !== 'string' ||
+    typeof data.amount !== 'number' ||
+    !Number.isSafeInteger(data.amount) ||
+    typeof data.currency !== 'string'
+  ) {
     throw new Error('PalmPesa payment status response is invalid.');
   }
-  return firstResult.payment_status.trim().toUpperCase();
+  return {
+    transaction_id: data.transaction_id,
+    order_id: data.order_id,
+    status: data.status.trim().toUpperCase(),
+    amount: data.amount,
+    currency: data.currency.trim().toUpperCase(),
+  };
 };
 
 const completePayment = (paymentId: string, providerData: PalmPesaPayment) => {
@@ -466,7 +690,7 @@ const completePayment = (paymentId: string, providerData: PalmPesaPayment) => {
     payment.provider !== 'palmpesa' ||
     providerData.status !== 'COMPLETED' ||
     providerData.transaction_id !== payment.reference ||
-    providerData.order_id !== payment.provider_transaction_id ||
+    (payment.provider_transaction_id !== null && providerData.order_id !== payment.provider_transaction_id) ||
     providerData.amount !== payment.amount_tzs ||
     providerData.currency !== 'TZS'
   ) return false;
@@ -476,20 +700,34 @@ const completePayment = (paymentId: string, providerData: PalmPesaPayment) => {
     const currentPayment = database.prepare('select * from payments where id = ?').get(paymentId) as PaymentRow | undefined;
     if (!currentPayment || currentPayment.status === 'completed') return currentPayment?.status === 'completed';
     if (
-      !['pending', 'failed', 'cancelled'].includes(currentPayment.status) ||
-      !currentPayment.browser_session_id
+      currentPayment.status !== 'pending' &&
+      !(currentPayment.status === 'failed' && currentPayment.provider_status === 'EXPIRED')
     ) return false;
 
-    const session = database.prepare(`
-      select id, token_hash, entitlement_id, expires_at, revoked_at
-      from premium_sessions where id = ? and revoked_at is null
-    `).get(currentPayment.browser_session_id) as PremiumSessionRow | undefined;
-    if (!session) return false;
+    let session: PremiumSessionRow | undefined;
+    let existingEntitlement: { id: string; starts_at: number; expires_at: number; status: string } | undefined;
+    if (currentPayment.user_id) {
+      const activeUser = database.prepare("select id from users where id = ? and status = 'active'")
+        .get(currentPayment.user_id);
+      if (!activeUser) return false;
+      existingEntitlement = database.prepare(`
+        select id, starts_at, expires_at, status from entitlements
+        where user_id = ? and status = 'active' and expires_at > ?
+        order by expires_at desc limit 1
+      `).get(currentPayment.user_id, now) as typeof existingEntitlement;
+    } else {
+      if (!currentPayment.browser_session_id) return false;
+      session = database.prepare(`
+        select id, token_hash, entitlement_id, expires_at, revoked_at
+        from premium_sessions where id = ? and revoked_at is null
+      `).get(currentPayment.browser_session_id) as PremiumSessionRow | undefined;
+      if (!session) return false;
+      existingEntitlement = session.entitlement_id
+        ? database.prepare('select id, starts_at, expires_at, status from entitlements where id = ?')
+          .get(session.entitlement_id) as typeof existingEntitlement
+        : undefined;
+    }
 
-    const existingEntitlement = session.entitlement_id
-      ? database.prepare('select id, starts_at, expires_at, status from entitlements where id = ?')
-        .get(session.entitlement_id) as { id: string; starts_at: number; expires_at: number; status: string } | undefined
-      : undefined;
     const activeExpiry = existingEntitlement?.status === 'active' && existingEntitlement.expires_at > now
       ? existingEntitlement.expires_at
       : null;
@@ -502,31 +740,50 @@ const completePayment = (paymentId: string, providerData: PalmPesaPayment) => {
     } else {
       entitlementId = randomUUID();
       database.prepare(`
-        insert into entitlements (id, payment_id, status, starts_at, expires_at, created_at, updated_at)
-        values (?, ?, 'active', ?, ?, ?, ?)
-      `).run(entitlementId, currentPayment.id, window.startsAt, window.expiresAt, now, now);
+        insert into entitlements (id, payment_id, user_id, status, starts_at, expires_at, created_at, updated_at)
+        values (?, ?, ?, 'active', ?, ?, ?, ?)
+      `).run(entitlementId, currentPayment.id, currentPayment.user_id, window.startsAt, window.expiresAt, now, now);
     }
 
     database.prepare(`
-      update payments set status = 'completed', provider_transaction_id = ?, entitlement_id = ?,
-        confirmed_at = ?, updated_at = ? where id = ?
+      update payments set status = 'completed', provider_status = 'COMPLETED',
+        provider_transaction_id = ?, entitlement_id = ?, confirmed_at = ?, updated_at = ? where id = ?
     `).run(providerData.order_id, entitlementId, now, now, currentPayment.id);
-    database.prepare('update premium_sessions set entitlement_id = ?, expires_at = ? where id = ?')
-      .run(entitlementId, window.expiresAt, session.id);
+    if (session) {
+      database.prepare('update premium_sessions set entitlement_id = ?, expires_at = ? where id = ?')
+        .run(entitlementId, window.expiresAt, session.id);
+    }
     return true;
   })();
 };
 
-const markPaymentCancelled = (paymentId: string) => {
+const markPaymentStatus = (paymentId: string, providerStatus: string) => {
+  const paymentStatus = providerStatus === 'CANCELLED' ? 'cancelled' : 'failed';
   database.prepare(`
-    update payments set status = 'cancelled', updated_at = ? where id = ? and status = 'pending'
-  `).run(Date.now(), paymentId);
+    update payments set status = ?, provider_status = ?, updated_at = ?
+    where id = ? and status != 'completed'
+  `).run(paymentStatus, providerStatus, Date.now(), paymentId);
 };
 
-const markPaymentFailed = (paymentId: string) => {
-  database.prepare(`
-    update payments set status = 'failed', updated_at = ? where id = ? and status = 'pending'
-  `).run(Date.now(), paymentId);
+const isPaymentProviderMatch = (payment: PaymentRow, providerPayment: PalmPesaPayment) =>
+  providerPayment.transaction_id === payment.reference &&
+  (payment.provider_transaction_id === null || providerPayment.order_id === payment.provider_transaction_id) &&
+  providerPayment.amount === payment.amount_tzs &&
+  providerPayment.currency === 'TZS';
+
+const applyProviderPayment = (payment: PaymentRow, providerPayment: PalmPesaPayment) => {
+  if (!isPaymentProviderMatch(payment, providerPayment)) return false;
+  if (providerPayment.status === 'COMPLETED') return completePayment(payment.id, providerPayment);
+  if (providerPayment.status === 'CANCELLED') {
+    markPaymentStatus(payment.id, providerPayment.status);
+  } else if (['REJECTED', 'INITIATION_FAILED', 'EXPIRED'].includes(providerPayment.status)) {
+    markPaymentStatus(payment.id, providerPayment.status);
+  } else if (isPalmPesaPendingStatus(providerPayment.status)) {
+    database.prepare(`
+      update payments set provider_status = ?, updated_at = ? where id = ? and status = 'pending'
+    `).run(providerPayment.status, Date.now(), payment.id);
+  }
+  return true;
 };
 
 const getVideo = (videoId: string): VideoItem | null => {
@@ -536,14 +793,28 @@ const getVideo = (videoId: string): VideoItem | null => {
 
 app.get('/api/access/status', (request, response) => {
   response.setHeader('Cache-Control', 'private, no-store');
-  const current = getPremiumSession(request);
-  const entitlement = getActiveEntitlement(current?.session ?? null);
-  const pendingPayment = current
-    ? database.prepare(`
-      select reference from payments where browser_session_id = ? and status = 'pending' and dismissed_at is null
-      order by created_at desc limit 1
-    `).get(current.session.id) as { reference: string } | undefined
-    : undefined;
+  const account = getAccountSession(request);
+  const legacySession = getPremiumSession(request);
+  const entitlement = account
+    ? getActiveUserEntitlement(account.user.id)
+    : getActiveEntitlement(legacySession?.session ?? null);
+  const pendingPayment = database.prepare(`
+    select reference from payments
+    where dismissed_at is null
+      and (
+        status = 'pending' or
+        (status = 'failed' and provider_status = 'EXPIRED' and created_at > ?)
+      )
+      and ((? is not null and user_id = ?) or (? is null and ? is not null and browser_session_id = ?))
+    order by created_at desc limit 1
+  `).get(
+    Date.now() - PREMIUM_FLOW_SESSION_MS,
+    account?.user.id ?? null,
+    account?.user.id ?? null,
+    account?.user.id ?? null,
+    legacySession?.session.id ?? null,
+    legacySession?.session.id ?? null,
+  ) as { reference: string } | undefined;
   response.json({
     active: Boolean(entitlement),
     expiresAt: entitlement ? new Date(entitlement.expires_at).toISOString() : null,
@@ -551,104 +822,184 @@ app.get('/api/access/status', (request, response) => {
   });
 });
 
-app.post('/api/payments/abandon', sameOriginPaymentRequest, (request, response) => {
+app.post('/api/payments/abandon', sameOriginBrowserRequest, (request, response) => {
   response.setHeader('Cache-Control', 'private, no-store');
-  const current = getPremiumSession(request);
-  if (!current) {
-    response.status(401).json({ error: 'Payment session is unavailable.' });
-    return;
-  }
   const reference = isRecord(request.body) ? request.body.reference : null;
   if (typeof reference !== 'string' || !reference) {
     response.status(400).json({ error: 'A payment reference is required.' });
     return;
   }
+  const account = getAccountSession(request);
+  const legacySession = getPremiumSession(request);
   const result = database.prepare(`
     update payments set dismissed_at = ?, updated_at = ?
-    where reference = ? and browser_session_id = ? and status = 'pending' and dismissed_at is null
-  `).run(Date.now(), Date.now(), reference, current.session.id);
+    where reference = ? and status = 'pending' and dismissed_at is null
+      and ((? is not null and user_id = ?) or (? is null and ? is not null and browser_session_id = ?))
+  `).run(
+    Date.now(),
+    Date.now(),
+    reference,
+    account?.user.id ?? null,
+    account?.user.id ?? null,
+    account?.user.id ?? null,
+    legacySession?.session.id ?? null,
+    legacySession?.session.id ?? null,
+  );
   response.json({ abandoned: result.changes > 0 });
 });
 
 app.get('/api/webhook/palmpesa', (_request, response) => {
-  response.status(200).json({ ready: true });
+  const configured = Boolean(getPalmPesaConfig());
+  response.status(configured ? 200 : 503).json({
+    ready: configured,
+    callbackMethod: 'POST',
+    callbackPath: PALMPESA_CALLBACK_PATH,
+    checkoutEnabled: configured && process.env.PREMIUM_MEDIA_PROTECTION_CONFIRMED === 'true',
+  });
 });
+
+const callbackEventStatuses: Record<string, string> = {
+  'payment.completed': 'COMPLETED',
+  'payment.cancelled': 'CANCELLED',
+  'payment.rejected': 'REJECTED',
+  'payment.initiation_failed': 'INITIATION_FAILED',
+  'payment.expired': 'EXPIRED',
+};
+
+const isValidPalmPesaSignature = (request: Request, signingSecret: string) => {
+  const timestamp = request.get('x-palmpesa-timestamp') ?? '';
+  const signature = request.get('x-palmpesa-signature') ?? '';
+  const rawBody = rawRequestBodies.get(request);
+  if (!rawBody || !/^\d+$/.test(timestamp) || !/^sha256=[a-f0-9]{64}$/i.test(signature)) return false;
+  const timestampSeconds = Number(timestamp);
+  if (!Number.isSafeInteger(timestampSeconds) || Math.abs(Date.now() / 1000 - timestampSeconds) > 300) return false;
+  const expected = `sha256=${createHmac('sha256', signingSecret)
+    .update(`${timestamp}.`)
+    .update(rawBody)
+    .digest('hex')}`;
+  return constantTimeEqual(expected, signature.toLowerCase());
+};
 
 app.post('/api/webhook/palmpesa', async (request, response) => {
   const event = isRecord(request.body) ? request.body : null;
+  const eventId = event && typeof event.event_id === 'string' ? event.event_id : '';
+  const headerEventId = request.get('x-palmpesa-event-id') ?? '';
+  const transactionId = event && typeof event.transaction_id === 'string' ? event.transaction_id : '';
   const orderId = event && typeof event.order_id === 'string' ? event.order_id : '';
-  const callbackStatus = event && typeof event.payment_status === 'string'
-    ? event.payment_status.trim().toUpperCase()
+  const eventType = event && typeof event.event === 'string' ? event.event : '';
+  const callbackStatus = event && typeof event.status === 'string'
+    ? event.status.trim().toUpperCase()
     : '';
-  if (!orderId || !callbackStatus) {
+  const amount = event && typeof event.amount === 'number' ? event.amount : NaN;
+  const currency = event && typeof event.currency === 'string' ? event.currency.trim().toUpperCase() : '';
+  if (
+    !eventId ||
+    eventId.length > 191 ||
+    headerEventId !== eventId ||
+    !transactionId ||
+    !orderId ||
+    !callbackEventStatuses[eventType] ||
+    callbackEventStatuses[eventType] !== callbackStatus ||
+    !Number.isSafeInteger(amount) ||
+    currency !== 'TZS'
+  ) {
     response.status(400).json({ error: 'Invalid PalmPesa callback payload.' });
     return;
   }
-  console.info('[payment-info] PalmPesa callback received.', { orderId, callbackStatus });
-
-  const payment = database.prepare(`
-    select * from payments where provider_transaction_id = ? and provider = 'palmpesa'
-  `).get(orderId) as PaymentRow | undefined;
-  if (!payment) {
-    response.status(404).json({ error: 'PalmPesa payment could not be matched.' });
-    return;
-  }
-
   try {
     const config = getPalmPesaConfig();
-    if (!config) throw new Error('PalmPesa API token is not configured.');
-    const providerStatus = await readPalmPesaStatus(orderId, config.token);
-    lastPalmPesaStatusChecks.set(orderId, Date.now());
-    if (callbackStatus !== providerStatus) {
-      console.info('[payment-info] PalmPesa callback received; applying authenticated provider status.', {
-        orderId,
-        callbackStatus,
-        providerStatus,
-      });
-    }
-    if (providerStatus === 'COMPLETED') {
-      const verifiedPayment: PalmPesaPayment = {
-        transaction_id: payment.reference,
-        order_id: orderId,
-        status: providerStatus,
-        amount: payment.amount_tzs,
-        currency: 'TZS',
-      };
-      if (!completePayment(payment.id, verifiedPayment)) {
-        console.error('[payment-error] PalmPesa reported completion but access could not be applied.', {
-          paymentId: payment.id,
-          orderId,
-        });
-        response.status(502).json({ error: 'PalmPesa completion could not be verified.' });
-        return;
-      }
-    } else if (providerStatus === 'CANCELLED') {
-      markPaymentCancelled(payment.id);
-    } else if (providerStatus === 'FAILED' || providerStatus === 'REJECTED') {
-      markPaymentFailed(payment.id);
-    } else if (!isPalmPesaPendingStatus(providerStatus)) {
-      console.warn('[payment-warning] PalmPesa callback returned a non-final status.', {
-        orderId,
-        providerStatus,
-      });
-    }
-  } catch (error) {
-    if (error instanceof PalmPesaOrderNotFoundError) {
-      console.warn('[payment-warning] PalmPesa callback order is not yet available through order-status.', {
-        orderId,
-        callbackStatus,
-      });
-      response.status(200).send('OK');
+    if (!config) {
+      response.status(503).json({ error: 'PalmPesa is not configured.' });
       return;
     }
-    console.error('[payment-error] PalmPesa callback processing failed.', error);
+    if (config.signingSecret && !isValidPalmPesaSignature(request, config.signingSecret)) {
+      response.status(401).json({ error: 'PalmPesa callback signature is invalid.' });
+      return;
+    }
+
+    const payment = database.prepare(`
+      select * from payments where reference = ? and provider = 'palmpesa'
+    `).get(transactionId) as PaymentRow | undefined;
+    if (!payment) {
+      response.status(404).json({ error: 'PalmPesa payment could not be matched.' });
+      return;
+    }
+    if (
+      payment.amount_tzs !== amount ||
+      (payment.provider_transaction_id !== null && payment.provider_transaction_id !== orderId)
+    ) {
+      response.status(400).json({ error: 'PalmPesa callback does not match the stored payment.' });
+      return;
+    }
+    const previousEvent = database.prepare('select payment_id from payment_events where event_id = ?')
+      .get(eventId) as { payment_id: string } | undefined;
+    if (previousEvent) {
+      if (previousEvent.payment_id !== payment.id) {
+        response.status(400).json({ error: 'PalmPesa event ID is already associated with another payment.' });
+        return;
+      }
+      response.status(200).json({ received: true, duplicate: true });
+      return;
+    }
+
+    const providerPayment = await readPalmPesaPayment(orderId, config.token, 5_000);
+    if (!isPaymentProviderMatch(payment, providerPayment)) {
+      console.error('[payment-error] PalmPesa callback did not match the authenticated payment record.', {
+        paymentId: payment.id,
+        orderId,
+      });
+      response.status(502).json({ error: 'PalmPesa payment could not be verified.' });
+      return;
+    }
+    if (callbackStatus !== providerPayment.status) {
+      console.info('[payment-info] Applying the authenticated PalmPesa status instead of a stale callback status.', {
+        orderId,
+        callbackStatus,
+        providerStatus: providerPayment.status,
+      });
+    }
+
+    const processEvent = database.transaction(() => {
+      const inserted = database.prepare(`
+        insert or ignore into payment_events
+          (event_id, payment_id, transaction_id, event_type, status, processed_at)
+        values (?, ?, ?, ?, ?, ?)
+      `).run(eventId, payment.id, transactionId, eventType, callbackStatus, Date.now());
+      if (inserted.changes === 0) return 'duplicate';
+      if (!applyProviderPayment(payment, providerPayment)) {
+        throw new Error('Verified PalmPesa payment could not be applied to its owner.');
+      }
+      return 'processed';
+    })();
+    if (processEvent === 'duplicate') {
+      response.status(200).json({ received: true, duplicate: true });
+      return;
+    }
+    lastPalmPesaStatusChecks.set(orderId, Date.now());
+    console.info('[payment-info] PalmPesa callback processed.', {
+      eventId,
+      orderId,
+      providerStatus: providerPayment.status,
+    });
+    response.status(200).json({ received: true });
+  } catch (error) {
+    if (error instanceof PalmPesaOrderNotFoundError) {
+      console.warn('[payment-warning] PalmPesa callback order is not yet visible through its status API.', { orderId });
+      response.status(503).json({ error: 'PalmPesa payment status is not available yet.' });
+      return;
+    }
+    console.error('[payment-error] PalmPesa callback processing failed.', error instanceof Error ? error.message : 'Unknown error.');
     response.status(500).json({ error: 'PalmPesa callback could not be processed.' });
-    return;
   }
-  response.status(200).send('OK');
 });
 
-app.post('/api/payments/create', sameOriginPaymentRequest, limitPaymentCreation, async (request, response) => {
+app.post('/api/payments/create', sameOriginBrowserRequest, limitPaymentCreation, async (request, response) => {
+  response.setHeader('Cache-Control', 'private, no-store');
+  const account = getAccountSession(request);
+  if (!account) {
+    response.status(401).json({ error: 'Create an account or log in before purchasing premium access.' });
+    return;
+  }
   const phone = normalizeTanzanianPhone(isRecord(request.body) ? request.body.phone : null);
   if (!phone) {
     response.status(400).json({ error: 'Enter a Tanzanian mobile number starting with 06 or 07.' });
@@ -665,54 +1016,88 @@ app.post('/api/payments/create', sameOriginPaymentRequest, limitPaymentCreation,
   }
 
   const now = Date.now();
-  const existing = getPremiumSession(request);
-  const token = existing?.token ?? randomBytes(32).toString('base64url');
-  const sessionId = existing?.session.id ?? randomUUID();
-  const flowExpiresAt = now + PREMIUM_FLOW_SESSION_MS;
-  if (existing) {
-    database.prepare('update premium_sessions set expires_at = ? where id = ?').run(flowExpiresAt, sessionId);
-  } else {
-    database.prepare(`
-      insert into premium_sessions (id, token_hash, entitlement_id, created_at, expires_at)
-      values (?, ?, null, ?, ?)
-    `).run(sessionId, hashPremiumToken(token), now, flowExpiresAt);
+  const pendingPayment = database.prepare(`
+    select * from payments
+    where user_id = ? and status = 'pending' and dismissed_at is null and created_at > ?
+    order by created_at desc limit 1
+  `).get(account.user.id, now - PREMIUM_FLOW_SESSION_MS) as PaymentRow | undefined;
+  if (pendingPayment?.phone_number && pendingPayment.phone_number !== phone) {
+    response.status(409).json({
+      error: 'A payment request is already pending for another phone number. Finish or cancel it before starting another.',
+    });
+    return;
   }
-  setPremiumCookie(response, token, flowExpiresAt);
+  if (pendingPayment?.provider_transaction_id) {
+    response.status(202).json({
+      reference: pendingPayment.reference,
+      status: 'pending',
+      amount: pendingPayment.amount_tzs,
+      currency: 'TZS',
+    });
+    return;
+  }
 
-  const paymentId = randomUUID();
-  const reference = `tx-${Date.now()}-${randomUUID()}`;
-  database.transaction(() => {
+  const paymentId = pendingPayment?.id ?? randomUUID();
+  const reference = pendingPayment?.reference ?? `tx-${Date.now()}-${randomUUID()}`;
+  if (!pendingPayment) {
     database.prepare(`
-      update payments set dismissed_at = ?, updated_at = ?
-      where browser_session_id = ? and status = 'pending' and dismissed_at is null
-    `).run(now, now, sessionId);
-    database.prepare(`
-      insert into payments (id, reference, provider, amount_tzs, currency, product_id, status, created_at, updated_at, browser_session_id)
-      values (?, ?, 'palmpesa', ?, 'TZS', ?, 'pending', ?, ?, ?)
-    `).run(paymentId, reference, PREMIUM_PRICE_TZS, PREMIUM_PRODUCT_ID, now, now, sessionId);
-  })();
+      insert into payments
+        (id, reference, provider, amount_tzs, currency, product_id, status, created_at, updated_at, user_id, phone_number)
+      values (?, ?, 'palmpesa', ?, 'TZS', ?, 'pending', ?, ?, ?, ?)
+    `).run(paymentId, reference, PREMIUM_PRICE_TZS, PREMIUM_PRODUCT_ID, now, now, account.user.id, phone);
+  }
 
   const payload = {
     transaction_id: reference,
     amount: PREMIUM_PRICE_TZS,
-    phone: `0${phone.slice(3)}`,
+    currency: 'TZS',
+    phone,
     name: palmPesaConfig.customerName,
     email: palmPesaConfig.customerEmail,
     callback_url: palmPesaConfig.callbackUrl,
-    address: 'Dar es Salaam',
-    postcode: '00000',
+    buyer_remarks: 'Wakubwa premium access',
+    merchant_remarks: PREMIUM_PRODUCT_ID,
   };
 
   try {
-    const result = await fetch(`${PALMPESA_BASE_URL}/api/palmpesa/initiate`, {
+    const result = await fetch(`${PALMPESA_BASE_URL}/payments`, {
       method: 'POST',
       headers: palmPesaHeaders(palmPesaConfig.token),
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15_000),
     });
     const body: unknown = await result.json().catch(() => null);
-    const orderId = isRecord(body) && typeof body.order_id === 'string' ? body.order_id : '';
-    if (!result.ok || !orderId) {
+    const data = isRecord(body) && isRecord(body.data) ? body.data : null;
+    const providerPayment = data &&
+      typeof data.transaction_id === 'string' &&
+      typeof data.order_id === 'string' &&
+      typeof data.status === 'string' &&
+      typeof data.amount === 'number' &&
+      Number.isSafeInteger(data.amount) &&
+      typeof data.currency === 'string'
+      ? {
+        transaction_id: data.transaction_id,
+        order_id: data.order_id,
+        status: data.status.trim().toUpperCase(),
+        amount: data.amount,
+        currency: data.currency.trim().toUpperCase(),
+      }
+      : null;
+    if (
+      result.status !== 202 ||
+      !isRecord(body) ||
+      body.success !== true ||
+      !providerPayment ||
+      providerPayment.transaction_id !== reference ||
+      providerPayment.amount !== PREMIUM_PRICE_TZS ||
+      providerPayment.currency !== 'TZS'
+    ) {
+      if (result.ok || result.status >= 500) {
+        response.status(503).json({
+          error: 'PalmPesa could not confirm whether it accepted this request. Retry with the same phone number to safely check again.',
+        });
+        return;
+      }
       const providerCode = isRecord(body) && typeof body.code === 'string'
         ? body.code.slice(0, 80)
         : undefined;
@@ -735,8 +1120,7 @@ app.post('/api/payments/create', sameOriginPaymentRequest, limitPaymentCreation,
         providerMessage,
         providerErrors,
       });
-      database.prepare(`update payments set status = 'failed', updated_at = ? where id = ? and status = 'pending'`)
-        .run(Date.now(), paymentId);
+      markPaymentStatus(paymentId, 'INITIATION_FAILED');
       response.status(502).json({
         error: 'PalmPesa could not start the payment. Please try again.',
         ...(providerCode ? { providerCode } : {}),
@@ -745,30 +1129,41 @@ app.post('/api/payments/create', sameOriginPaymentRequest, limitPaymentCreation,
       });
       return;
     }
-    database.prepare('update payments set provider_transaction_id = ?, updated_at = ? where id = ?')
-      .run(orderId, Date.now(), paymentId);
+    database.prepare(`
+      update payments set provider_transaction_id = ?, provider_status = ?, updated_at = ? where id = ?
+    `).run(providerPayment.order_id, providerPayment.status, Date.now(), paymentId);
+    lastPalmPesaStatusChecks.delete(providerPayment.order_id);
     response.status(202).json({ reference, status: 'pending', amount: PREMIUM_PRICE_TZS, currency: 'TZS' });
   } catch (error) {
-    console.error('[payment-error] PalmPesa could not be reached.', error);
-    response.status(503).json({ error: 'PalmPesa could not be reached. Check payment status before retrying.' });
+    console.error('[payment-error] PalmPesa could not be reached.', error instanceof Error ? error.message : 'Unknown error.');
+    response.status(503).json({
+      error: 'PalmPesa could not confirm whether it accepted this request. Retry with the same phone number to safely check again.',
+    });
   }
 });
 
 app.get('/api/payments/status/:reference', async (request, response) => {
   response.setHeader('Cache-Control', 'private, no-store');
-  const current = getPremiumSession(request);
-  if (!current) {
-    response.status(404).json({ error: 'Payment status is unavailable.' });
-    return;
-  }
-  const payment = database.prepare('select * from payments where reference = ? and browser_session_id = ?')
-    .get(request.params.reference, current.session.id) as PaymentRow | undefined;
+  const account = getAccountSession(request);
+  const legacySession = getPremiumSession(request);
+  const payment = database.prepare('select * from payments where reference = ?')
+    .get(request.params.reference) as PaymentRow | undefined;
   if (!payment || payment.provider !== 'palmpesa') {
     response.status(404).json({ error: 'Payment status is unavailable.' });
     return;
   }
+  const ownsPayment = account
+    ? payment.user_id === account.user.id
+    : !payment.user_id && payment.browser_session_id === legacySession?.session.id;
+  if (!ownsPayment) {
+    response.status(404).json({ error: 'Payment status is unavailable.' });
+    return;
+  }
 
-  if (payment.status === 'pending' && payment.provider_transaction_id) {
+  const canStillCompleteLate = payment.status === 'failed' &&
+    payment.provider_status === 'EXPIRED' &&
+    payment.created_at > Date.now() - PREMIUM_FLOW_SESSION_MS;
+  if ((payment.status === 'pending' || canStillCompleteLate) && payment.provider_transaction_id) {
     const lastCheckAt = lastPalmPesaStatusChecks.get(payment.provider_transaction_id) ?? 0;
     const checkDue = Date.now() - lastCheckAt >= PALMPESA_STATUS_CHECK_INTERVAL_MS;
     if (checkDue) lastPalmPesaStatusChecks.set(payment.provider_transaction_id, Date.now());
@@ -779,41 +1174,30 @@ app.get('/api/payments/status/:reference', async (request, response) => {
           response.status(503).json({ error: 'PalmPesa payment configuration is invalid.' });
           return;
         }
-        const providerStatus = await readPalmPesaStatus(payment.provider_transaction_id, palmPesaConfig.token);
+        const providerPayment = await readPalmPesaPayment(payment.provider_transaction_id, palmPesaConfig.token);
         lastPalmPesaStatusChecks.set(payment.provider_transaction_id, Date.now());
-        if (providerStatus === 'COMPLETED') {
-          const verifiedPayment: PalmPesaPayment = {
-            transaction_id: payment.reference,
-            order_id: payment.provider_transaction_id,
-            status: providerStatus,
-            amount: payment.amount_tzs,
-            currency: 'TZS',
-          };
-          if (!completePayment(payment.id, verifiedPayment)) {
-            console.error('[payment-error] PalmPesa reported completion but access could not be applied.', {
-              paymentId: payment.id,
-              orderId: payment.provider_transaction_id,
-            });
-            response.status(502).json({ error: 'PalmPesa completion could not be applied to this purchase.' });
-            return;
-          }
-        } else if (providerStatus === 'CANCELLED') {
-          markPaymentCancelled(payment.id);
-        } else if (['FAILED', 'REJECTED', 'INITIATION_FAILED', 'EXPIRED'].includes(providerStatus)) {
-          markPaymentFailed(payment.id);
-        } else if (!isPalmPesaPendingStatus(providerStatus)) {
+        if (!isPaymentProviderMatch(payment, providerPayment) || !applyProviderPayment(payment, providerPayment)) {
+          console.error('[payment-error] Authenticated PalmPesa result did not match or could not be applied.', {
+            paymentId: payment.id,
+            orderId: payment.provider_transaction_id,
+          });
+          response.status(502).json({ error: 'PalmPesa payment could not be verified for this account.' });
+          return;
+        }
+        if (!isPalmPesaPendingStatus(providerPayment.status) &&
+            !['COMPLETED', 'CANCELLED', 'REJECTED', 'INITIATION_FAILED', 'EXPIRED'].includes(providerPayment.status)) {
           console.warn('[payment-warning] PalmPesa returned an unrecognized payment status; keeping payment pending.', {
             orderId: payment.provider_transaction_id,
-            providerStatus,
+            providerStatus: providerPayment.status,
           });
         }
       } catch (error) {
         if (error instanceof PalmPesaOrderNotFoundError) {
-          console.warn('[payment-warning] PalmPesa order is not yet available through order-status; keeping payment pending.', {
+          console.warn('[payment-warning] PalmPesa order is not yet available through its status API; keeping payment pending.', {
             orderId: payment.provider_transaction_id,
           });
         } else {
-          console.error('[payment-error] PalmPesa status check failed.', error);
+          console.error('[payment-error] PalmPesa status check failed.', error instanceof Error ? error.message : 'Unknown error.');
           response.status(503).json({ error: 'PalmPesa payment confirmation is temporarily unavailable.' });
           return;
         }
@@ -821,15 +1205,27 @@ app.get('/api/payments/status/:reference', async (request, response) => {
     }
   }
 
-  const refreshedPayment = database.prepare('select status from payments where id = ?').get(payment.id) as { status: string };
-  const refreshedSession = database.prepare(`
-    select id, token_hash, entitlement_id, expires_at, revoked_at
-    from premium_sessions where id = ? and revoked_at is null
-  `).get(current.session.id) as PremiumSessionRow | undefined;
-  const entitlement = getActiveEntitlement(refreshedSession ?? null);
-  if (entitlement) setPremiumCookie(response, current.token, entitlement.expires_at);
+  const refreshedPayment = database.prepare('select status, provider_status, created_at from payments where id = ?')
+    .get(payment.id) as { status: string; provider_status: string | null; created_at: number };
+  const status = refreshedPayment.status === 'failed' &&
+    refreshedPayment.provider_status === 'EXPIRED' &&
+    refreshedPayment.created_at > Date.now() - PREMIUM_FLOW_SESSION_MS
+    ? 'pending'
+    : refreshedPayment.status;
+  const refreshedLegacySession = legacySession
+    ? database.prepare(`
+      select id, token_hash, entitlement_id, expires_at, revoked_at
+      from premium_sessions where id = ? and revoked_at is null
+    `).get(legacySession.session.id) as PremiumSessionRow | undefined
+    : undefined;
+  const entitlement = account
+    ? getActiveUserEntitlement(account.user.id)
+    : getActiveEntitlement(refreshedLegacySession ?? null);
+  if (!account && entitlement && legacySession && entitlement.id === refreshedLegacySession?.entitlement_id) {
+    setPremiumCookie(response, legacySession.token, entitlement.expires_at);
+  }
   response.json({
-    status: refreshedPayment.status,
+    status,
     accessActive: Boolean(entitlement),
     expiresAt: entitlement ? new Date(entitlement.expires_at).toISOString() : null,
   });
@@ -837,6 +1233,115 @@ app.get('/api/payments/status/:reference', async (request, response) => {
 
 app.get('/api/admin/videos', requireAdmin, (_request, response) => {
   response.json(queryData<VideoItem>('select data from videos order by created_at desc'));
+});
+
+app.get('/api/admin/users', requireAdmin, (_request, response) => {
+  const users = database.prepare(`
+    select u.id, u.username, u.status, u.created_at as createdAt,
+      (
+        select max(e.expires_at) from entitlements e
+        where e.user_id = u.id and e.status = 'active'
+          and e.starts_at <= ? and e.expires_at > ?
+      ) as accessExpiresAt
+    from users u
+    order by u.created_at desc
+  `).all(Date.now(), Date.now());
+  response.setHeader('Cache-Control', 'private, no-store');
+  response.json(users);
+});
+
+app.post('/api/admin/users/:id/access', requireAdmin, (request, response) => {
+  const body = isRecord(request.body) ? request.body : {};
+  if (typeof body.active !== 'boolean') {
+    response.status(400).json({ error: 'Access state must be true or false.' });
+    return;
+  }
+  const user = database.prepare("select id from users where id = ? and status = 'active'")
+    .get(request.params.id) as { id: string } | undefined;
+  if (!user) {
+    response.status(404).json({ error: 'User not found.' });
+    return;
+  }
+
+  const now = Date.now();
+  if (!body.active) {
+    database.prepare(`
+      update entitlements set status = 'revoked', updated_at = ?
+      where user_id = ? and status = 'active'
+    `).run(now, user.id);
+    response.json({ active: false, expiresAt: null });
+    return;
+  }
+
+  const currentEntitlement = database.prepare(`
+    select id, expires_at from entitlements
+    where user_id = ? and status = 'active' and starts_at <= ? and expires_at > ?
+    order by expires_at desc limit 1
+  `).get(user.id, now, now) as { id: string; expires_at: number } | undefined;
+  if (currentEntitlement) {
+    response.json({ active: true, expiresAt: currentEntitlement.expires_at });
+    return;
+  }
+
+  const paymentId = randomUUID();
+  const entitlementId = randomUUID();
+  const reference = `admin-grant-${randomUUID()}`;
+  const expiresAt = now + PREMIUM_ACCESS_DURATION_MS;
+  database.transaction(() => {
+    database.prepare(`
+      insert into payments
+        (id, reference, provider, amount_tzs, currency, product_id, status, created_at, updated_at, confirmed_at, user_id, provider_status)
+      values (?, ?, 'admin', 1, 'TZS', 'admin-premium-access', 'completed', ?, ?, ?, ?, 'ADMIN_GRANTED')
+    `).run(paymentId, reference, now, now, now, user.id);
+    database.prepare(`
+      insert into entitlements
+        (id, payment_id, user_id, status, starts_at, expires_at, created_at, updated_at)
+      values (?, ?, ?, 'active', ?, ?, ?, ?)
+    `).run(entitlementId, paymentId, user.id, now, expiresAt, now, now);
+  })();
+  response.json({ active: true, expiresAt });
+});
+
+app.post('/api/admin/users/:id/password', requireAdmin, async (request, response) => {
+  const password = isRecord(request.body) && typeof request.body.password === 'string'
+    ? request.body.password
+    : '';
+  if (
+    password.length < minimumPasswordLength ||
+    password.length > maximumPasswordLength ||
+    Buffer.byteLength(password, 'utf8') > maximumPasswordBytes
+  ) {
+    response.status(400).json({ error: 'Password must be 4 to 10 characters.' });
+    return;
+  }
+  const user = database.prepare('select id from users where id = ?')
+    .get(request.params.id) as { id: string } | undefined;
+  if (!user) {
+    response.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  const passwordHash = await bcrypt.hash(password, 12);
+  database.transaction(() => {
+    database.prepare('update users set password_hash = ?, updated_at = ? where id = ?')
+      .run(passwordHash, Date.now(), user.id);
+    database.prepare('delete from user_sessions where user_id = ?').run(user.id);
+  })();
+  response.json({ reset: true });
+});
+
+app.delete('/api/admin/users/:id', requireAdmin, (request, response) => {
+  const user = database.prepare('select id from users where id = ?')
+    .get(request.params.id) as { id: string } | undefined;
+  if (!user) {
+    response.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  database.transaction(() => {
+    database.prepare('update payments set user_id = null where user_id = ?').run(user.id);
+    database.prepare('update entitlements set user_id = null where user_id = ?').run(user.id);
+    database.prepare('delete from users where id = ?').run(user.id);
+  })();
+  response.json({ deleted: true });
 });
 
 app.post('/api/admin/featured-video', requireAdmin, (request, response) => {
@@ -878,7 +1383,7 @@ app.get('/api/videos/:id/playback', (request, response) => {
     response.status(404).json({ error: 'Video playback is unavailable.' });
     return;
   }
-  if (video.isPremium && !getActiveEntitlement(getPremiumSession(request)?.session ?? null)) {
+  if (video.isPremium && !getRequestEntitlement(request)) {
     response.status(403).json({ error: 'Premium access is required to watch this video.' });
     return;
   }
@@ -909,7 +1414,7 @@ app.get('/api/videos/:id/stream', async (request, response) => {
     response.status(404).json({ error: 'Video stream is unavailable.' });
     return;
   }
-  if (video.isPremium && !getActiveEntitlement(getPremiumSession(request)?.session ?? null)) {
+  if (video.isPremium && !getRequestEntitlement(request)) {
     response.status(403).json({ error: 'Premium access is required to watch this video.' });
     return;
   }

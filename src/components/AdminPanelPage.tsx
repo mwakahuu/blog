@@ -1,6 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Post, VideoItem, GalleryImage, ShopProduct } from '../types';
 import { normalizeVideoUrl } from '../videoUrl';
+import {
+  deleteAdminUser,
+  fetchAdminUsers,
+  resetAdminUserPassword,
+  setAdminUserAccess,
+  type AdminUser,
+} from '../contentStore';
 
 interface AdminPanelPageProps {
   posts: Post[];
@@ -74,7 +81,88 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
   };
 
   // Destination selection: 'articles' | 'videos' | 'gallery'
-  const [postDestination, setPostDestination] = useState<'articles' | 'videos' | 'gallery' | 'products'>('articles');
+  const [postDestination, setPostDestination] = useState<'articles' | 'videos' | 'gallery' | 'products' | 'users'>('articles');
+  const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersError, setUsersError] = useState('');
+  const [usersMessage, setUsersMessage] = useState('');
+  const [userActionId, setUserActionId] = useState<string | null>(null);
+  const [passwordResetUserId, setPasswordResetUserId] = useState<string | null>(null);
+  const [replacementPassword, setReplacementPassword] = useState('');
+
+  useEffect(() => {
+    if (!isAdmin || postDestination !== 'users') return;
+    let active = true;
+    setUsersLoading(true);
+    setUsersError('');
+    fetchAdminUsers().then((users) => {
+      if (active) setAdminUsers(users);
+    }).catch((error: unknown) => {
+      if (active) setUsersError(error instanceof Error ? error.message : 'Unable to load registered users.');
+    }).finally(() => {
+      if (active) setUsersLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, postDestination]);
+
+  const refreshAdminUsers = async () => {
+    setAdminUsers(await fetchAdminUsers());
+  };
+
+  const handleSetUserAccess = async (user: AdminUser, active: boolean) => {
+    setUserActionId(user.id);
+    setUsersError('');
+    setUsersMessage('');
+    try {
+      await setAdminUserAccess(user.id, active);
+      await refreshAdminUsers();
+      setUsersMessage(active
+        ? `Premium access granted to ${user.username} for five hours.`
+        : `Premium access removed from ${user.username}.`);
+    } catch (error) {
+      setUsersError(error instanceof Error ? error.message : 'Unable to update user access.');
+    } finally {
+      setUserActionId(null);
+    }
+  };
+
+  const handleResetUserPassword = async (event: React.FormEvent, user: AdminUser) => {
+    event.preventDefault();
+    setUserActionId(user.id);
+    setUsersError('');
+    setUsersMessage('');
+    try {
+      await resetAdminUserPassword(user.id, replacementPassword);
+      setReplacementPassword('');
+      setPasswordResetUserId(null);
+      await refreshAdminUsers();
+      setUsersMessage(`Password reset for ${user.username}. Their existing sessions have been signed out.`);
+    } catch (error) {
+      setUsersError(error instanceof Error ? error.message : 'Unable to reset the user password.');
+    } finally {
+      setUserActionId(null);
+    }
+  };
+
+  const handleDeleteUser = async (user: AdminUser) => {
+    if (!window.confirm(`Permanently delete the account "${user.username}"? Payment records will be retained without the account link.`)) {
+      return;
+    }
+    setUserActionId(user.id);
+    setUsersError('');
+    setUsersMessage('');
+    try {
+      await deleteAdminUser(user.id);
+      await refreshAdminUsers();
+      setUsersMessage(`Account ${user.username} was deleted.`);
+    } catch (error) {
+      setUsersError(error instanceof Error ? error.message : 'Unable to delete this user.');
+    } finally {
+      setUserActionId(null);
+    }
+  };
 
   // Article State
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
@@ -397,6 +485,7 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
             Could not connect to the local content database: {contentError}
           </div>
         )}
+
         {actionError && (
           <div role="alert" className="mt-6 border border-red-300 bg-red-50 p-4 text-sm text-red-800">
             Could not save content: {actionError}
@@ -455,6 +544,18 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
             }`}
           >
             Products Page
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPostDestination('users')}
+            className={`px-5 py-2.5 text-sm sm:text-base font-bold uppercase tracking-wider transition-all cursor-pointer rounded-xs ${
+              postDestination === 'users'
+                ? 'bg-red-600 text-white shadow-md'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+            }`}
+          >
+            Users & Access
           </button>
         </div>
       </div>
@@ -1165,6 +1266,114 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {postDestination === 'users' && (
+        <section className="space-y-6">
+          <div className="bg-white p-6 sm:p-10 border border-slate-200 shadow-md">
+            <h2 className="text-2xl font-extrabold text-slate-900 font-condensed">Registered Users & Premium Access</h2>
+            <p className="mt-2 text-sm text-slate-600">
+              Passwords are stored as secure hashes and cannot be viewed. Admins can set a new password; doing so signs out that user everywhere. Manual premium grants last five hours.
+            </p>
+            {usersError && <p className="mt-4 border border-red-200 bg-red-50 p-3 text-sm text-red-800" role="alert">{usersError}</p>}
+            {usersMessage && <p className="mt-4 border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800" role="status">{usersMessage}</p>}
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 bg-white shadow-md">
+            {usersLoading ? (
+              <p className="p-6 text-sm text-slate-500">Loading registered users...</p>
+            ) : (
+              <table className="w-full min-w-[760px] text-left text-sm text-slate-700">
+                <thead className="bg-slate-100 text-xs font-bold uppercase text-slate-800">
+                  <tr>
+                    <th className="p-4">Username</th>
+                    <th className="p-4">Registered</th>
+                    <th className="p-4">Premium access</th>
+                    <th className="p-4">Account</th>
+                    <th className="p-4">Admin actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {adminUsers.map((user) => {
+                    const hasAccess = user.accessExpiresAt !== null && user.accessExpiresAt > Date.now();
+                    return (
+                      <tr key={user.id} className="align-top hover:bg-slate-50">
+                        <td className="p-4 font-bold text-slate-900">{user.username}</td>
+                        <td className="p-4 text-slate-600">{new Date(user.createdAt).toLocaleDateString()}</td>
+                        <td className="p-4">
+                          <span className={`inline-block px-2 py-1 text-xs font-bold ${hasAccess ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-100 text-slate-700'}`}>
+                            {hasAccess ? 'Active' : 'No active access'}
+                          </span>
+                          {hasAccess && user.accessExpiresAt && (
+                            <span className="mt-1 block text-xs text-slate-500">
+                              Until {new Date(user.accessExpiresAt).toLocaleString()}
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-4">{user.status}</td>
+                        <td className="space-y-2 p-4">
+                          <button
+                            type="button"
+                            disabled={userActionId === user.id}
+                            onClick={() => void handleSetUserAccess(user, !hasAccess)}
+                            className="mr-2 rounded bg-slate-900 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                          >
+                            {hasAccess ? 'Remove access' : 'Grant 5-hour access'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPasswordResetUserId(passwordResetUserId === user.id ? null : user.id);
+                              setReplacementPassword('');
+                              setUsersError('');
+                            }}
+                            className="rounded bg-amber-100 px-3 py-2 text-xs font-bold text-amber-950"
+                          >
+                            Reset password
+                          </button>
+                          <button
+                            type="button"
+                            disabled={userActionId === user.id}
+                            onClick={() => void handleDeleteUser(user)}
+                            className="rounded bg-rose-100 px-3 py-2 text-xs font-bold text-rose-900 disabled:opacity-50"
+                          >
+                            Delete user
+                          </button>
+                          {passwordResetUserId === user.id && (
+                            <form onSubmit={(event) => void handleResetUserPassword(event, user)} className="mt-3 flex max-w-sm gap-2">
+                              <input
+                                type="password"
+                                required
+                                minLength={4}
+                                maxLength={10}
+                                autoComplete="new-password"
+                                value={replacementPassword}
+                                onChange={(event) => setReplacementPassword(event.target.value)}
+                                placeholder="New password (4–10 characters)"
+                                aria-label={`New password for ${user.username}`}
+                                className="min-w-0 flex-1 border border-slate-300 px-2 py-2 text-xs"
+                              />
+                              <button
+                                type="submit"
+                                disabled={userActionId === user.id}
+                                className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                              >
+                                Save
+                              </button>
+                            </form>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!adminUsers.length && (
+                    <tr><td className="p-6 text-slate-500" colSpan={5}>No registered users yet.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </section>
       )}
     </div>
   );

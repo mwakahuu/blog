@@ -8,25 +8,38 @@ import {
   fetchPremiumAccessStatus,
   fetchPremiumPaymentStatus,
   fetchVideoPlayback,
+  type AccountUser,
   type PremiumAccessStatus,
 } from '../contentStore';
 import { HlsVideoPlayer } from './HlsVideoPlayer';
+import { PremiumAccountModal } from './PremiumAccountModal';
 import { getWhatsAppUrl } from '../whatsapp';
+
+const mobileAdImage = 'https://i.ibb.co/fVNYGQf8/miliki-website-yako-ya-xxx-leo-2.png';
 
 const getPaymentInitiationMessage = (error: unknown) => {
   if (error instanceof ApiRequestError) {
     if (error.status === 400) return 'Namba ya simu si sahihi. Jaribu namba nyingine.';
     if (error.status === 429) return 'Umejaribu mara nyingi. Subiri kidogo kisha ujaribu tena.';
+    if (error.status === 409) return 'Ombi la awali bado linasubiri. Tumia namba ile ile au lisitishe kabla ya kuanzisha jingine.';
+    if (error.status === 503 && /could not confirm whether it accepted/i.test(error.message)) {
+      return 'Bado hatujathibitisha ombi. Subiri kidogo na ujaribu tena kwa namba ile ile ili kuepuka malipo maradufu.';
+    }
     if (error.status === 503 && /not configured|not been confirmed|delivery/i.test(error.message)) {
       return 'Malipo hayapatikani kwa sasa. Tafadhali jaribu tena baadaye.';
     }
+    if (error.status === 502) return 'PalmPesa haikukubali ombi la malipo. Hakuna malipo yaliyothibitishwa; jaribu tena.';
   }
-  return 'Imeshindikana kuanzisha malipo. Jaribu namba nyingine.';
+  return 'Bado hatujathibitisha ombi la malipo. Subiri kidogo, kisha ujaribu tena kwa namba ile ile.';
 };
 
 interface VideosPageProps {
   videos: VideoItem[];
   initialVideoId?: string;
+  account: AccountUser | null;
+  accountLoading: boolean;
+  accountError: string;
+  onAccountAuthenticated: (account: AccountUser) => void;
 }
 
 const shuffleVideos = (videos: VideoItem[], excludedId?: string) => {
@@ -41,6 +54,10 @@ const shuffleVideos = (videos: VideoItem[], excludedId?: string) => {
 export const VideosPage: React.FC<VideosPageProps> = ({
   videos,
   initialVideoId,
+  account,
+  accountLoading,
+  accountError,
+  onAccountAuthenticated,
 }) => {
   const [selectedVideo, setSelectedVideo] = useState<VideoItem | null>(
     videos.find((video) => video.id === initialVideoId) ?? videos[0] ?? null
@@ -53,13 +70,16 @@ export const VideosPage: React.FC<VideosPageProps> = ({
   const [playbackUrl, setPlaybackUrl] = useState<string | null>(null);
   const [playbackFormat, setPlaybackFormat] = useState<'hls' | 'file'>('hls');
   const [playbackError, setPlaybackError] = useState('');
+  const [accessStatusError, setAccessStatusError] = useState('');
   const [playbackRetry, setPlaybackRetry] = useState(0);
   const [isPurchaseOpen, setIsPurchaseOpen] = useState(false);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [phone, setPhone] = useState('');
   const [paymentReference, setPaymentReference] = useState<string | null>(null);
   const [paymentPhase, setPaymentPhase] = useState<'idle' | 'starting' | 'pending' | 'error' | 'success'>('idle');
   const [paymentMessage, setPaymentMessage] = useState('');
   const paymentSubmissionInProgress = useRef(false);
+  const premiumSelectionPending = useRef(false);
   const isLiked = selectedVideo ? likedVideoIds.has(selectedVideo.id) : false;
 
   useEffect(() => {
@@ -67,6 +87,14 @@ export const VideosPage: React.FC<VideosPageProps> = ({
     console.info('[navigation-debug] VideosPage mounted.');
     return () => console.info('[navigation-debug] VideosPage unmounted.');
   }, []);
+
+  useEffect(() => {
+    if (!premiumSelectionPending.current || accountLoading || !accessStatus) return;
+    premiumSelectionPending.current = false;
+    if (accessStatus.active) return;
+    if (account) setIsPurchaseOpen(true);
+    else setIsAccountModalOpen(true);
+  }, [account, accountLoading, accessStatus]);
 
   useEffect(() => {
     setSelectedVideo((current) => {
@@ -81,28 +109,25 @@ export const VideosPage: React.FC<VideosPageProps> = ({
     fetchPremiumAccessStatus().then((status) => {
       if (!active) return;
       setAccessStatus(status);
+      setAccessStatusError('');
       if (status.active) setIsPurchaseOpen(false);
       if (status.pendingReference) {
         setPaymentReference(status.pendingReference);
         setPaymentPhase('pending');
         setPaymentMessage('Subiri uthibitisho wa malipo kwenye simu yako.');
       }
-    }).catch(() => {
-      if (active) setAccessStatus({ active: false, expiresAt: null, pendingReference: null });
+    }).catch((error: unknown) => {
+      if (active) {
+        setAccessStatus({ active: false, expiresAt: null, pendingReference: null });
+        setAccessStatusError(error instanceof Error
+          ? error.message
+          : 'Imeshindikana kukagua ufikiaji wa premium. Tafadhali jaribu tena.');
+      }
     });
     return () => {
       active = false;
     };
-  }, []);
-
-  useEffect(() => {
-    if (!isPurchaseOpen) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsPurchaseOpen(false);
-    };
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [isPurchaseOpen]);
+  }, [account?.username]);
 
   useEffect(() => {
     if (!paymentReference) return;
@@ -185,13 +210,28 @@ export const VideosPage: React.FC<VideosPageProps> = ({
     setPlaybackUrl(null);
     setPlaybackError('');
     if (replayingCurrentVideo) setPlaybackRetry((value) => value + 1);
-    if (video.isPremium && !accessStatus?.active) setIsPurchaseOpen(true);
-    else setIsPurchaseOpen(false);
+    if (video.isPremium && !accessStatus?.active) {
+      if (accountLoading || !accessStatus) {
+        premiumSelectionPending.current = true;
+      } else if (account) {
+        setIsPurchaseOpen(true);
+      } else {
+        setIsAccountModalOpen(true);
+      }
+    } else {
+      setIsPurchaseOpen(false);
+      setIsAccountModalOpen(false);
+    }
     window.scrollTo({ top: 180, behavior: 'smooth' });
   };
 
   const handleStartPayment = async () => {
     if (paymentSubmissionInProgress.current) return;
+    if (!account) {
+      setIsPurchaseOpen(false);
+      setIsAccountModalOpen(true);
+      return;
+    }
     if (!/^0[67]\d{8}$/.test(phone)) {
       setPaymentPhase('error');
       setPaymentMessage('Weka namba sahihi ya simu inayoanza na 06 au 07.');
@@ -216,31 +256,71 @@ export const VideosPage: React.FC<VideosPageProps> = ({
     }
   };
 
-  const handleCancelPayment = (closeModal: boolean) => {
+  const handleCancelPayment = async () => {
     const reference = paymentReference;
-    if (reference) void abandonPremiumPayment(reference).catch(() => undefined);
+    if (reference) {
+      try {
+        await abandonPremiumPayment(reference);
+      } catch (error) {
+        setPaymentMessage(error instanceof Error
+          ? `Imeshindikana kusitisha ombi la malipo: ${error.message}`
+          : 'Imeshindikana kusitisha ombi la malipo. Tafadhali jaribu tena.');
+        return;
+      }
+    }
     setPaymentReference(null);
     setPaymentPhase('idle');
     setPaymentMessage(reference
       ? 'Ombi limeondolewa hapa. Ikiwa bado simu inasubiri, likatae kwenye simu kabla ya kuanzisha jingine.'
       : '');
     setPhone('');
-    if (closeModal) setIsPurchaseOpen(false);
+  };
+
+  const handleClosePurchase = () => {
+    setIsPurchaseOpen(false);
+  };
+
+  const handleAccountAuthenticated = async (authenticatedAccount: AccountUser) => {
+    onAccountAuthenticated(authenticatedAccount);
+    setIsAccountModalOpen(false);
+    try {
+      const status = await fetchPremiumAccessStatus();
+      setAccessStatus(status);
+      setAccessStatusError('');
+      if (status.active) setIsPurchaseOpen(false);
+      else setIsPurchaseOpen(true);
+    } catch (error) {
+      setAccessStatusError(error instanceof Error
+        ? error.message
+        : 'Unable to check premium access. Please try again.');
+      setPaymentPhase('error');
+      setPaymentMessage(error instanceof Error
+        ? error.message
+        : 'Unable to check premium access. Please try again.');
+      setIsPurchaseOpen(true);
+    }
   };
 
   useEffect(() => {
     if (!isPurchaseOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') handleCancelPayment(true);
+      if (event.key === 'Escape') handleClosePurchase();
     };
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [isPurchaseOpen, paymentReference]);
 
   const openPurchase = () => {
+    if (accountLoading || !accessStatus) {
+      premiumSelectionPending.current = true;
+      return;
+    }
+    if (!accessStatus.active && !account) {
+      setIsAccountModalOpen(true);
+      return;
+    }
     setIsPurchaseOpen(true);
-    if (paymentPhase === 'success') setPaymentPhase('idle');
-    if (paymentPhase === 'error') setPaymentPhase('idle');
+    if (paymentPhase === 'success' || paymentPhase === 'error') setPaymentPhase('idle');
   };
 
   return (
@@ -263,6 +343,7 @@ export const VideosPage: React.FC<VideosPageProps> = ({
                 <div className="catalog-video-locked" style={{ backgroundImage: `linear-gradient(rgb(0 0 0 / 55%), rgb(0 0 0 / 78%)), url("${selectedVideo.thumbnail}")` }}>
                   <LockKeyhole size={36} aria-hidden="true" />
                   <span>{accessStatus?.expiresAt && Date.parse(accessStatus.expiresAt) <= Date.now() ? 'Muda wako wa premium umeisha' : 'Video ya Premium'}</span>
+                  {accessStatusError && <span role="alert">{accessStatusError}</span>}
                   <button type="button" onClick={openPurchase}>Lipia kutazama video zote</button>
                 </div>
               ) : playbackUrl ? (
@@ -321,9 +402,9 @@ export const VideosPage: React.FC<VideosPageProps> = ({
           <div className="catalog-panel mt-5">
             <h2 className="catalog-panel-heading">More Videos</h2>
             <div className="catalog-video-grid p-4">
-              {recommendedVideos.map((video) => (
+              {recommendedVideos.map((video, index) => (
+                <React.Fragment key={video.id}>
                   <button
-                    key={video.id}
                     type="button"
                     onClick={() => handleSelectVideo(video)}
                     className="catalog-video-card group"
@@ -344,6 +425,19 @@ export const VideosPage: React.FC<VideosPageProps> = ({
                       <span className="catalog-video-card-meta">{video.uploadDate}</span>
                     </span>
                   </button>
+                  {(index + 1) % 16 === 0 && (
+                    <a
+                      key={`mobile-ad-${video.id}`}
+                      className="col-span-2 block overflow-hidden sm:hidden"
+                      href="https://i.ibb.co/fVNYGQf8/miliki-website-yako-ya-xxx-leo-2.png"
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="Tangazo"
+                    >
+                      <img src={mobileAdImage} alt="Tangazo" loading="lazy" className="h-auto w-full object-contain" />
+                    </a>
+                  )}
+                </React.Fragment>
               ))}
               {!recommendedVideos.length && (
                 <p className="p-4 text-sm text-slate-500">Hakuna video nyingine kwa sasa.</p>
@@ -356,35 +450,48 @@ export const VideosPage: React.FC<VideosPageProps> = ({
           <section className="catalog-panel">
             <h2 className="catalog-panel-heading">Video nyingine</h2>
             <div className="flex flex-col divide-y divide-slate-200">
-              {recommendedVideos.map((video) => (
-                <button
-                  key={video.id}
-                  type="button"
-                  onClick={() => handleSelectVideo(video)}
-                  className="group flex w-full items-center gap-3 p-3 text-left transition-colors hover:bg-slate-50"
-                  aria-label={`Play video: ${video.title}`}
-                >
-                  <span className="relative h-16 w-28 shrink-0 overflow-hidden rounded bg-slate-900">
-                    <img
-                      src={video.thumbnail}
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                    />
-                    <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
-                      <Play size={20} fill="currentColor" aria-hidden="true" />
+              {recommendedVideos.map((video, index) => (
+                <React.Fragment key={video.id}>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectVideo(video)}
+                    className="group flex w-full items-center gap-3 p-3 text-left transition-colors hover:bg-slate-50"
+                    aria-label={`Play video: ${video.title}`}
+                  >
+                    <span className="relative h-16 w-28 shrink-0 overflow-hidden rounded bg-slate-900">
+                      <img
+                        src={video.thumbnail}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
+                        <Play size={20} fill="currentColor" aria-hidden="true" />
+                      </span>
                     </span>
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="line-clamp-2 block text-sm font-bold leading-snug text-slate-800 transition-colors group-hover:text-red-600">
-                      {video.title}
-                      {video.isPremium && <span className="catalog-video-premium-label">PREMIUM</span>}
+                    <span className="min-w-0 flex-1">
+                      <span className="line-clamp-2 block text-sm font-bold leading-snug text-slate-800 transition-colors group-hover:text-red-600">
+                        {video.title}
+                        {video.isPremium && <span className="catalog-video-premium-label">PREMIUM</span>}
+                      </span>
+                      <span className="mt-1 block text-xs text-slate-500">
+                        {video.duration}{video.uploadDate ? ` · ${video.uploadDate}` : ''}
+                      </span>
                     </span>
-                    <span className="mt-1 block text-xs text-slate-500">
-                      {video.duration}{video.uploadDate ? ` · ${video.uploadDate}` : ''}
-                    </span>
-                  </span>
-                </button>
+                  </button>
+                  {(index + 1) % 16 === 0 && (
+                    <a
+                      key={`mobile-ad-${video.id}`}
+                      className="block px-3 py-3 sm:hidden"
+                      href="https://i.ibb.co/fVNYGQf8/miliki-website-yako-ya-xxx-leo-2.png"
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="Tangazo"
+                    >
+                      <img src={mobileAdImage} alt="Tangazo" loading="lazy" className="h-auto w-full object-contain" />
+                    </a>
+                  )}
+                </React.Fragment>
               ))}
               {!recommendedVideos.length && (
                 <p className="p-4 text-sm text-slate-500">Hakuna video nyingine kwa sasa.</p>
@@ -394,12 +501,20 @@ export const VideosPage: React.FC<VideosPageProps> = ({
         </div>
       </div>
 
+      {isAccountModalOpen && (
+        <PremiumAccountModal
+          onClose={() => setIsAccountModalOpen(false)}
+          onAuthenticated={handleAccountAuthenticated}
+          accountError={accountError}
+        />
+      )}
+
       {isPurchaseOpen && selectedVideo?.isPremium && (
         <div className="catalog-video-modal-backdrop" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) handleCancelPayment(true);
+          if (event.target === event.currentTarget) handleClosePurchase();
         }}>
           <section className="catalog-video-purchase-modal" role="dialog" aria-modal="true" aria-labelledby="premium-payment-title">
-            <button type="button" className="catalog-video-modal-close" aria-label="Funga dirisha la malipo" onClick={() => handleCancelPayment(true)}>
+            <button type="button" className="catalog-video-modal-close" aria-label="Funga dirisha la malipo" onClick={handleClosePurchase}>
               <X size={20} />
             </button>
             <h2 id="premium-payment-title">Lipia kutazama video zote</h2>
@@ -411,7 +526,7 @@ export const VideosPage: React.FC<VideosPageProps> = ({
                   <span>{paymentMessage}</span>
                 </div>
                 <p className="catalog-video-payment-note">Unaweza kufunga dirisha hili. Ili kusitisha ombi la simu, likatae kwenye simu yako.</p>
-                <button type="button" className="catalog-video-pending-close" onClick={() => handleCancelPayment(false)}>
+                <button type="button" className="catalog-video-pending-close" onClick={handleCancelPayment}>
                   Ghairi ombi na ujaribu tena
                 </button>
               </>
@@ -466,7 +581,7 @@ export const VideosPage: React.FC<VideosPageProps> = ({
                 referrerPolicy="no-referrer"
               />
             </div>
-            <small>Malipo ya TSh 1,500 yanafungua video zote kwa saa 5. Hakuna akaunti inayohitajika.</small>
+            <small>Malipo ya TSh 1,500 yanafungua video zote za premium kwa saa 5. Akaunti inahitajika.</small>
           </section>
         </div>
       )}

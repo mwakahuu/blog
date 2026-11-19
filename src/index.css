@@ -588,6 +588,85 @@ button.catalog-item-title {
   cursor: wait;
 }
 
+.catalog-video-auth-actions,
+.catalog-video-auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.catalog-video-auth-actions button,
+.catalog-video-auth-form > button,
+.catalog-video-auth-back {
+  min-height: 46px;
+  border: 0;
+  border-radius: 12px;
+  background: #0866ff;
+  color: #fff;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.catalog-video-auth-actions button + button {
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #1f2937;
+}
+
+.catalog-video-auth-form label {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.catalog-video-auth-form input {
+  min-height: 48px;
+  width: 100%;
+  padding: 0 14px;
+  border: 1px solid #aeb8c6;
+  border-radius: 10px;
+  background: #fff;
+  color: #141414;
+  font: inherit;
+}
+
+.catalog-video-auth-form input:focus-visible,
+.catalog-video-auth-actions button:focus-visible,
+.catalog-video-auth-form > button:focus-visible,
+.catalog-video-auth-back:focus-visible {
+  outline: 2px solid #0968ff;
+  outline-offset: 2px;
+}
+
+.catalog-video-auth-form small {
+  margin: 0;
+  color: #525252;
+  text-align: left;
+}
+
+.catalog-video-auth-form > button:disabled,
+.catalog-video-auth-actions button:disabled,
+.catalog-video-auth-back:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.catalog-video-auth-back {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #1f2937;
+}
+
+.catalog-video-auth-message {
+  margin: 0 0 16px;
+  color: #065f46;
+  font-size: 14px;
+  text-align: center;
+}
+
 .catalog-payment-methods {
   display: flex;
   min-height: 56px;

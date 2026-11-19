@@ -33,6 +33,18 @@ export type PremiumPaymentStatus = {
   expiresAt: string | null;
 };
 
+export type AccountUser = {
+  username: string;
+};
+
+export type AdminUser = {
+  id: string;
+  username: string;
+  status: 'active' | 'disabled';
+  createdAt: number;
+  accessExpiresAt: number | null;
+};
+
 const request = async <T,>(path: string, init?: RequestInit): Promise<T> => {
   const response = await fetch(`/api${path}`, {
     ...init,
@@ -67,6 +79,25 @@ export const fetchContent = () => request<ContentResponse>('/content');
 
 export const fetchAdminVideos = () => request<VideoItem[]>('/admin/videos');
 
+export const fetchAdminUsers = () => request<AdminUser[]>('/admin/users');
+
+export const setAdminUserAccess = (userId: string, active: boolean) =>
+  request<{ active: boolean; expiresAt: number | null }>(`/admin/users/${encodeURIComponent(userId)}/access`, {
+    method: 'POST',
+    body: JSON.stringify({ active }),
+  });
+
+export const resetAdminUserPassword = (userId: string, password: string) =>
+  request<{ reset: true }>(`/admin/users/${encodeURIComponent(userId)}/password`, {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  });
+
+export const deleteAdminUser = (userId: string) =>
+  request<{ deleted: true }>(`/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
+
 export const setFeaturedVideo = (videoId: string | null) =>
   request<{ featuredVideoId: string | null }>('/admin/featured-video', {
     method: 'POST',
@@ -74,6 +105,24 @@ export const setFeaturedVideo = (videoId: string | null) =>
   });
 
 export const fetchPremiumAccessStatus = () => request<PremiumAccessStatus>('/access/status');
+
+export const fetchAccountSession = () =>
+  request<{ authenticated: boolean; username: string | null }>('/account/session');
+
+export const registerAccount = (username: string, password: string, confirmPassword: string) =>
+  request<{ message: string }>('/account/register', {
+    method: 'POST',
+    body: JSON.stringify({ username, password, confirmPassword }),
+  });
+
+export const loginAccount = (username: string, password: string) =>
+  request<{ authenticated: true; username: string }>('/account/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  });
+
+export const logoutAccount = () =>
+  request<{ authenticated: false }>('/account/logout', { method: 'POST' });
 
 export const createPremiumPayment = (phone: string) =>
   request<{ reference: string; status: 'pending'; amount: number; currency: 'TZS' }>('/payments/create', {

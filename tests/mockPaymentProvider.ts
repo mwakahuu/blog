@@ -12,35 +12,35 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
   const url = input instanceof Request ? new URL(input.url) : new URL(input.toString());
 
   if (
-    url.hostname === 'palmpesa.drmlelwa.co.tz' &&
-    url.pathname === '/api/palmpesa/initiate' &&
+    url.hostname === 'palmpesa.co.tz' &&
+    url.pathname === '/api/v2/async/payments' &&
     init?.method === 'POST'
   ) {
     const payload = JSON.parse(String(init.body)) as {
       transaction_id: string;
+      currency: string;
       phone: string;
       amount: number;
       callback_url: string;
       email: string;
       name: string;
-      address: string;
-      postcode: string;
     };
-    const headers = new Headers(init.headers);
+    const headers = new Headers(init?.headers);
     if (
       headers.get('authorization') !== 'Bearer test-provider-token' ||
+      headers.get('accept') !== 'application/json' ||
       payload.callback_url !== 'https://wakubwa.chombezo.online/api/webhook/palmpesa' ||
       payload.email !== 'daviskavenuke@gmail.com' ||
       payload.name !== 'Juma Hassan Shaibu' ||
-      !/^0[67]\d{8}$/.test(payload.phone) ||
+      !/^255[67]\d{8}$/.test(payload.phone) ||
       payload.amount !== 1500 ||
+      payload.currency !== 'TZS' ||
       !payload.transaction_id.startsWith('tx-') ||
-      payload.address !== 'Dar es Salaam' ||
-      payload.postcode !== '00000'
+      !payload.transaction_id
     ) {
       return Response.json({ success: false, message: 'PalmPesa defaults do not match.' }, { status: 422 });
     }
-    if (payload.phone === '0699999999') {
+    if (payload.phone === '255699999999') {
       return Response.json({
         success: false,
         code: 'TEST_REJECTED',
@@ -48,11 +48,11 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
       }, { status: 422 });
     }
     const orderId = `mock-${randomUUID()}`;
-    const status = payload.phone === '0612345678'
-      ? 'PENDING_API_CHECK'
-      : payload.phone === '0622345678' ? 'CANCELLED'
-        : payload.phone === '0692345678' ? 'REJECTED'
-          : payload.phone === '0688888888' ? 'NOT_FOUND' : 'COMPLETED';
+    const status = payload.phone === '255612345678'
+      ? 'PENDING'
+      : payload.phone === '255622345678' ? 'CANCELLED'
+        : payload.phone === '255692345678' ? 'REJECTED'
+          : payload.phone === '255688888888' ? 'NOT_FOUND' : 'COMPLETED';
     const transaction = {
       transactionId: payload.transaction_id,
       orderId,
@@ -61,26 +61,42 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
     };
     transactions.set(orderId, transaction);
     return Response.json({
-      order_id: orderId,
-    });
+      success: true,
+      data: {
+        transaction_id: transaction.transactionId,
+        order_id: transaction.orderId,
+        status: 'INITIATING',
+        amount: transaction.amount,
+        currency: 'TZS',
+      },
+    }, { status: 202 });
   }
 
   if (
-    url.hostname === 'palmpesa.drmlelwa.co.tz' &&
-    url.pathname === '/api/order-status' &&
-    init?.method === 'POST'
+    url.hostname === 'palmpesa.co.tz' &&
+    url.pathname.startsWith('/api/v2/async/payments/') &&
+    (!init?.method || init.method === 'GET')
   ) {
-    const payload = JSON.parse(String(init.body)) as { order_id: string };
-    const headers = new Headers(init.headers);
+    const orderId = decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
+    const headers = new Headers(init?.headers);
     if (headers.get('authorization') !== 'Bearer test-provider-token') {
       return Response.json({ message: 'PalmPesa authorization is invalid.' }, { status: 401 });
     }
-    const transaction = transactions.get(payload.order_id);
+    const transaction = transactions.get(orderId);
     if (!transaction) return Response.json({ message: 'Payment not found.' }, { status: 404 });
     if (transaction.status === 'NOT_FOUND') {
-      return Response.json({ message: 'Order not found.' }, { status: 404 });
+      return Response.json({ message: 'Payment not found.', order_id: orderId }, { status: 404 });
     }
-    return Response.json({ data: [{ payment_status: transaction.status }] });
+    return Response.json({
+      success: true,
+      data: {
+        transaction_id: transaction.transactionId,
+        order_id: transaction.orderId,
+        status: transaction.status,
+        amount: transaction.amount,
+        currency: 'TZS',
+      },
+    });
   }
 
   if (url.hostname === 'cdn.test' || url.hostname === 'res.cloudinary.com' || url.hostname.endsWith('.b-cdn.net')) {

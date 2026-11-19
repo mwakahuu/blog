@@ -8,6 +8,7 @@ import {
   getEntitlementWindow,
   normalizeTanzanianPhone,
   normalizeTzsAmount,
+  PREMIUM_PRICE_TZS,
   publicVideo,
   resolveAllowedMediaUrl,
   rewriteHlsManifest,
@@ -24,6 +25,7 @@ test('accepts only local Tanzanian mobile numbers beginning with 06 or 07', () =
 });
 
 test('normalizes provider TZS amounts returned as either numbers or digit strings', () => {
+  assert.equal(PREMIUM_PRICE_TZS, 1500);
   assert.equal(normalizeTzsAmount(1500), 1500);
   assert.equal(normalizeTzsAmount('1500'), 1500);
   assert.equal(normalizeTzsAmount(' 1500 '), 1500);
@@ -81,5 +83,49 @@ test('premium migration creates constrained payment, entitlement, and hashed-ses
   assert.ok(paymentColumns.some((column) => column.name === 'entitlement_id'));
   const foreignKeyErrors = database.pragma('foreign_key_check') as unknown[];
   assert.equal(foreignKeyErrors.length, 0);
+  database.close();
+});
+
+test('user-account migration preserves existing content, payments, entitlements, and sessions', () => {
+  const database = new Database(':memory:');
+  database.pragma('foreign_keys = ON');
+  database.exec(readFileSync(path.join(projectRoot, 'migrations', '001_premium_access.sql'), 'utf8'));
+  database.exec(readFileSync(path.join(projectRoot, 'migrations', '002_dismissed_payments.sql'), 'utf8'));
+  database.exec(`
+    create table posts (id text primary key, data text not null);
+    create table videos (id text primary key, data text not null);
+    create table app_settings (key text primary key, value text not null);
+    create table palmpesa_callback_events (
+      event_id text primary key,
+      transaction_id text not null,
+      received_at integer not null
+    );
+    insert into posts values ('existing-post', '{"title":"Keep me"}');
+    insert into videos values ('existing-video', '{"title":"Keep this video"}');
+    insert into app_settings values ('existing-setting', 'keep');
+    insert into palmpesa_callback_events values ('existing-event', 'existing-transaction', 1);
+    insert into premium_sessions (id, token_hash, created_at, expires_at)
+      values ('legacy-session', 'legacy-hash', 1, 9999999999999);
+    insert into payments
+      (id, reference, provider, amount_tzs, currency, product_id, status, created_at, updated_at, browser_session_id)
+      values ('legacy-payment', 'legacy-reference', 'palmpesa', 1500, 'TZS', 'all-premium-5h', 'pending', 1, 1, 'legacy-session');
+    insert into entitlements
+      (id, payment_id, status, starts_at, expires_at, created_at, updated_at)
+      values ('legacy-entitlement', 'legacy-payment', 'active', 1, 9999999999999, 1, 1);
+    update premium_sessions set entitlement_id = 'legacy-entitlement' where id = 'legacy-session';
+  `);
+
+  database.exec(readFileSync(path.join(projectRoot, 'migrations', '003_user_accounts.sql'), 'utf8'));
+
+  assert.equal(database.prepare("select data from posts where id = 'existing-post'").pluck().get(), '{"title":"Keep me"}');
+  assert.equal(database.prepare("select data from videos where id = 'existing-video'").pluck().get(), '{"title":"Keep this video"}');
+  assert.equal(database.prepare("select value from app_settings where key = 'existing-setting'").pluck().get(), 'keep');
+  assert.equal(database.prepare("select count(*) from payments where id = 'legacy-payment'").pluck().get(), 1);
+  assert.equal(database.prepare("select count(*) from entitlements where id = 'legacy-entitlement'").pluck().get(), 1);
+  assert.equal(database.prepare("select count(*) from premium_sessions where id = 'legacy-session'").pluck().get(), 1);
+  assert.equal(database.prepare("select count(*) from palmpesa_callback_events where event_id = 'existing-event'").pluck().get(), 1);
+  assert.equal((database.prepare("select user_id from payments where id = 'legacy-payment'").get() as { user_id: null }).user_id, null);
+  assert.equal((database.prepare("select user_id from entitlements where id = 'legacy-entitlement'").get() as { user_id: null }).user_id, null);
+  assert.equal((database.pragma('foreign_key_check') as unknown[]).length, 0);
   database.close();
 });
