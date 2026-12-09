@@ -563,6 +563,43 @@ export default function App() {
               </section>
             )}
 
+            {posts.length > 0 && (
+              <section className="hidden max-w-[1400px] mx-auto px-4 pb-8 md:block sm:px-6 lg:px-8">
+                <div className="flex items-center justify-between border-b-2 border-slate-200 pb-2 mb-5">
+                  <h2 className="text-xl font-bold uppercase tracking-wider text-slate-900 font-condensed">Latest Stories</h2>
+                  <button
+                    onClick={() => handleNavigate('articles')}
+                    className="text-xs font-bold uppercase tracking-wider text-red-600 hover:text-red-700"
+                  >
+                    All articles
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                  {posts.slice(0, 4).map((post) => (
+                    <article
+                      key={post.id}
+                      onClick={() => handleSelectPost(post)}
+                      className="group cursor-pointer border border-slate-200 bg-white p-3 shadow-xs"
+                    >
+                      <div className="mb-3 aspect-[16/10] overflow-hidden bg-slate-100">
+                        <img
+                          src={post.image}
+                          alt={post.title}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                      </div>
+                      <h3 className="line-clamp-2 font-bold leading-snug text-slate-900 group-hover:text-red-600">
+                        {post.title}
+                      </h3>
+                      <p className="mt-2 text-xs text-slate-500">{post.date} · {post.author}</p>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {/* Mid Page Static Banner Ad */}
             <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8">
               <BannerAd type="mid" />

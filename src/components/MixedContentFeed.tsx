@@ -26,7 +26,7 @@ export const MixedContentFeed: React.FC<MixedContentFeedProps> = ({
   );
 
   return (
-    <section className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <section className="max-w-[1400px] mx-auto px-4 py-8 md:hidden sm:px-6 lg:px-8">
       <div className="mx-auto max-w-3xl">
         <div className="mb-5 flex items-center justify-between border-b-2 border-slate-200 pb-2">
           <h2 className="font-condensed text-xl font-bold uppercase tracking-wider text-slate-900">

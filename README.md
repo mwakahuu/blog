@@ -240,20 +240,42 @@ Visit your configured public URL at `/admin` and sign in with the `ADMIN_EMAIL` 
 
 ### 7. Update and back up
 
-To deploy newer code:
-
-```sh
-git pull
-sudo docker compose up -d --build
-```
-
-Make a consistent SQLite backup while the app is running using SQLite's online backup API:
+Back up and verify the live database **before** pulling or deploying code. Startup applies pending migrations automatically, so a pre-deploy backup is the recovery point if an update fails.
 
 ```sh
 backup="blog-$(date -u +%Y%m%dT%H%M%SZ).sqlite"
 sudo docker compose exec -T blog node --input-type=module -e "import Database from 'better-sqlite3'; const db = new Database('/data/blog.sqlite'); await db.backup('/data/$backup'); db.close();"
 ```
 
-The backup appears under `/opt/blog/data`. Copy backups off the VPS as well; a backup on the same disk does not protect against disk loss. Keep `.env`, the database, and media assets/URLs under your normal private backup and recovery procedures.
+Verify the backup, then copy it off the VPS before deploying. Stop and investigate if the integrity check does not return `ok`.
+
+```sh
+sudo docker compose exec -T blog node --input-type=module -e "import Database from 'better-sqlite3'; const db = new Database('/data/$backup', { readonly: true }); console.log(db.pragma('integrity_check')); db.close();"
+```
+
+Copy the verified backup off the VPS before deployment. On the VPS, find the exact filename:
+
+```sh
+ls -t /opt/blog/data/blog-*.sqlite | head -n 1
+```
+
+Then, from your local computer, download that file:
+
+```sh
+scp YOUR_SSH_USER@YOUR_SERVER:/opt/blog/data/blog-TIMESTAMP.sqlite /your/private/backup/location/
+```
+
+Then update and deploy:
+
+```sh
+git pull
+sudo docker compose config --quiet
+sudo docker compose up -d --build
+sudo docker compose ps
+sudo docker compose logs --tail=100 blog
+curl -sS -o /dev/null -w 'content API: %{http_code}\n' http://localhost:3015/api/content
+```
+
+Confirm the service is healthy and check the public site and admin panel before considering the update complete. Keep the pre-deploy backup until those checks pass. Never run `docker compose down -v` to update the app; it deletes Compose-managed database volumes. Copy backups off the VPS as well, because a backup on the same disk does not protect against disk loss. Keep `.env`, the database, and media assets/URLs under your normal private backup and recovery procedures.
 
 `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `DB_PATH` are server-side settings. Never expose them using a `VITE_` prefix or in client-side code. If browser content from the old local-storage version must be migrated, sign in once on the browser that contains it; the existing one-time migration imports posts and gallery images.
