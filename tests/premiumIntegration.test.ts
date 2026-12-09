@@ -71,6 +71,10 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
       likes: '1K',
     }));
   }
+  const setVideoPublicationTime = existingDatabase.prepare('update videos set created_at = ? where id = ?');
+  for (let index = 0; index < 8; index += 1) {
+    setVideoPublicationTime.run(Math.floor(Date.now() / 1000) - index * 60, `legacy-video-${index + 1}`);
+  }
   existingDatabase.close();
 
   const child = spawn(process.execPath, ['--import', 'tsx', '--import', './tests/mockPaymentProvider.ts', 'server.ts'], {
@@ -151,10 +155,17 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
 
   const contentResponse = await request('/api/content');
   const content = await contentResponse.json() as {
-    videos: Array<Record<string, unknown>>;
+    videos: Array<{ id: string; createdAt?: number; isPremium?: boolean }>;
     featuredVideoId: string | null;
   };
   assert.equal(content.featuredVideoId, content.videos[0]?.id);
+  assert.deepEqual(
+    content.videos.slice(0, rows.length).map((video) => video.id),
+    rows.map((row) => row.id),
+  );
+  assert.ok(content.videos.slice(0, rows.length).every((video, index, list) =>
+    index === 0 || (list[index - 1].createdAt ?? 0) >= (video.createdAt ?? 0),
+  ));
   const callbackHealthResponse = await fetch(`${origin}/api/webhook/palmpesa`);
   assert.equal(callbackHealthResponse.status, 200);
   assert.deepEqual(await callbackHealthResponse.json(), {

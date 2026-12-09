@@ -1496,7 +1496,7 @@ app.get('/api/content', (_request, response) => {
     select data, created_at as createdAt from posts order by created_at desc
   `).all() as Array<{ data: string; createdAt: number }>;
   const videoRows = database.prepare(`
-    select data, created_at as createdAt from videos order by created_at desc
+    select data, created_at as createdAt from videos order by created_at desc, rowid desc
   `).all() as Array<{ data: string; createdAt: number }>;
   const videos = videoRows.map(({ data, createdAt }) => {
     const video = JSON.parse(data) as VideoItem;

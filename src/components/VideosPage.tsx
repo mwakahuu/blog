@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircle, LockKeyhole, Play, Share2, ThumbsUp, X } from 'lucide-react';
-import type { VideoItem } from '../types';
+import type { ShopProduct, VideoItem } from '../types';
 import {
   abandonPremiumPayment,
   ApiRequestError,
@@ -14,7 +14,9 @@ import {
 import { PREMIUM_PRICE_TZS } from '../premiumAccess';
 import { HlsVideoPlayer } from './HlsVideoPlayer';
 import { PremiumAccountModal } from './PremiumAccountModal';
+import { ShopProductCard } from './ShopProductCard';
 import { getWhatsAppUrl } from '../whatsapp';
+import { buildVideoFeed } from '../videoFeed';
 
 const mobileAdImage = 'https://i.ibb.co/fVNYGQf8/miliki-website-yako-ya-xxx-leo-2.png';
 
@@ -36,6 +38,8 @@ const getPaymentInitiationMessage = (error: unknown) => {
 
 interface VideosPageProps {
   videos: VideoItem[];
+  products: ShopProduct[];
+  onSelectProduct: (product: ShopProduct) => void;
   initialVideoId?: string;
   account: AccountUser | null;
   accountLoading: boolean;
@@ -43,17 +47,10 @@ interface VideosPageProps {
   onAccountAuthenticated: (account: AccountUser) => void;
 }
 
-const shuffleVideos = (videos: VideoItem[], excludedId?: string) => {
-  const shuffled = videos.filter((video) => video.id !== excludedId);
-  for (let index = shuffled.length - 1; index > 0; index -= 1) {
-    const randomIndex = Math.floor(Math.random() * (index + 1));
-    [shuffled[index], shuffled[randomIndex]] = [shuffled[randomIndex], shuffled[index]];
-  }
-  return shuffled;
-};
-
 export const VideosPage: React.FC<VideosPageProps> = ({
   videos,
+  products,
+  onSelectProduct,
   initialVideoId,
   account,
   accountLoading,
@@ -62,9 +59,6 @@ export const VideosPage: React.FC<VideosPageProps> = ({
 }) => {
   const [selectedVideo, setSelectedVideo] = useState<VideoItem | null>(
     videos.find((video) => video.id === initialVideoId) ?? videos[0] ?? null
-  );
-  const [recommendedVideos, setRecommendedVideos] = useState<VideoItem[]>(
-    () => shuffleVideos(videos, initialVideoId ?? videos[0]?.id)
   );
   const [likedVideoIds, setLikedVideoIds] = useState<Set<string>>(() => new Set());
   const [accessStatus, setAccessStatus] = useState<PremiumAccessStatus | null>(null);
@@ -82,6 +76,14 @@ export const VideosPage: React.FC<VideosPageProps> = ({
   const paymentSubmissionInProgress = useRef(false);
   const premiumSelectionPending = useRef(false);
   const isLiked = selectedVideo ? likedVideoIds.has(selectedVideo.id) : false;
+  const feedEntries = useMemo(
+    () => buildVideoFeed(videos, products, selectedVideo?.id),
+    [videos, products, selectedVideo?.id],
+  );
+  const recommendedVideos = useMemo(
+    () => feedEntries.flatMap((entry) => entry.type === 'video' ? [entry.video] : []),
+    [feedEntries],
+  );
 
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -102,7 +104,6 @@ export const VideosPage: React.FC<VideosPageProps> = ({
       if (!videos.length) return null;
       return videos.find((video) => video.id === (initialVideoId ?? current?.id)) ?? videos[0];
     });
-    setRecommendedVideos(shuffleVideos(videos, initialVideoId ?? selectedVideo?.id));
   }, [videos, initialVideoId]);
 
   useEffect(() => {
@@ -209,7 +210,6 @@ export const VideosPage: React.FC<VideosPageProps> = ({
   const handleSelectVideo = (video: VideoItem) => {
     const replayingCurrentVideo = selectedVideo?.id === video.id;
     setSelectedVideo(video);
-    setRecommendedVideos(shuffleVideos(videos, video.id));
     setPlaybackUrl(null);
     setPlaybackError('');
     if (replayingCurrentVideo) setPlaybackRetry((value) => value + 1);
@@ -226,6 +226,12 @@ export const VideosPage: React.FC<VideosPageProps> = ({
       setIsAccountModalOpen(false);
     }
     window.scrollTo({ top: 180, behavior: 'smooth' });
+  };
+
+  const handleOrderProduct = (product: ShopProduct) => {
+    const options = product.features.length ? `\nChaguo: ${product.features.join(', ')}` : '';
+    const message = `Habari, nahitaji kuagiza: ${product.title} (Bei: ${product.priceLabel})${options}`;
+    window.open(getWhatsAppUrl(message), '_blank', 'noopener,noreferrer');
   };
 
   const handleStartPayment = async () => {
@@ -405,32 +411,38 @@ export const VideosPage: React.FC<VideosPageProps> = ({
           <div className="catalog-panel mt-5">
             <h2 className="catalog-panel-heading">More Videos</h2>
             <div className="catalog-video-grid p-4">
-              {recommendedVideos.map((video, index) => (
-                <React.Fragment key={video.id}>
+              {feedEntries.map((entry) => entry.type === 'product' ? (
+                <ShopProductCard
+                  key={`product-${entry.afterVideoId}`}
+                  product={entry.product}
+                  onOpen={onSelectProduct}
+                  onOrder={handleOrderProduct}
+                />
+              ) : (
+                <React.Fragment key={`video-${entry.video.id}`}>
                   <button
                     type="button"
-                    onClick={() => handleSelectVideo(video)}
+                    onClick={() => handleSelectVideo(entry.video)}
                     className="catalog-video-card group"
                   >
                     <span className="catalog-video-thumbnail">
                       <img
-                        src={video.thumbnail}
+                        src={entry.video.thumbnail}
                         alt=""
                         referrerPolicy="no-referrer"
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                       />
                       <span className="absolute bottom-2 right-2 bg-black/85 text-white text-[10px] px-1.5 py-1">
-                        {video.duration}
+                        {entry.video.duration}
                       </span>
                     </span>
                     <span className="catalog-video-card-content">
-                      <span className="catalog-video-card-title">{video.title}{video.isPremium && <span className="catalog-video-premium-label">PREMIUM</span>}</span>
-                      <span className="catalog-video-card-meta">{video.uploadDate}</span>
+                      <span className="catalog-video-card-title">{entry.video.title}{entry.video.isPremium && <span className="catalog-video-premium-label">PREMIUM</span>}</span>
+                      <span className="catalog-video-card-meta">{entry.video.uploadDate}</span>
                     </span>
                   </button>
-                  {(index + 1) % 16 === 0 && (
+                  {entry.videoNumber % 16 === 0 && (
                     <a
-                      key={`mobile-ad-${video.id}`}
                       className="col-span-2 block overflow-hidden sm:hidden"
                       href="https://i.ibb.co/fVNYGQf8/miliki-website-yako-ya-xxx-leo-2.png"
                       target="_blank"

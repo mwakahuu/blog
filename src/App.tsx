@@ -642,6 +642,11 @@ export default function App() {
         {currentView === 'videos' && (
           <VideosPage
             videos={videos}
+            products={products}
+            onSelectProduct={(product) => {
+              setRequestedProductId(product.id);
+              handleNavigate('shop');
+            }}
             initialVideoId={requestedVideoId ?? undefined}
             account={accountUser}
             accountLoading={accountLoading}
