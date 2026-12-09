@@ -6,9 +6,10 @@ interface HlsVideoPlayerProps {
   title: string;
   poster?: string;
   mediaType?: 'hls' | 'file';
+  autoPlay?: boolean;
 }
 
-export const HlsVideoPlayer: React.FC<HlsVideoPlayerProps> = ({ src, title, poster, mediaType }) => {
+export const HlsVideoPlayer: React.FC<HlsVideoPlayerProps> = ({ src, title, poster, mediaType, autoPlay = false }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -96,6 +97,7 @@ export const HlsVideoPlayer: React.FC<HlsVideoPlayerProps> = ({ src, title, post
         className="w-full h-full object-contain bg-black"
         poster={poster}
         controls
+        autoPlay={autoPlay}
         controlsList="nodownload"
         preload="metadata"
         playsInline

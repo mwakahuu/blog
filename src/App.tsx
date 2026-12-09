@@ -14,6 +14,7 @@ import { Header } from './components/Header';
 import { NavBar } from './components/NavBar';
 import { TopStoriesTicker } from './components/TopStoriesTicker';
 import { MainGrid } from './components/MainGrid';
+import { MixedContentFeed } from './components/MixedContentFeed';
 import { FeaturedNews } from './components/FeaturedNews';
 import { PostDetail } from './components/PostDetail';
 import { PageTemplates } from './components/PageTemplates';
@@ -94,6 +95,7 @@ export default function App() {
   const [currentView, setCurrentView] = useState<ViewMode>(getViewFromPath);
   const [selectedPost, setSelectedPost] = useState<Post | null>(null);
   const [requestedVideoId, setRequestedVideoId] = useState<string | null>(null);
+  const [requestedProductId, setRequestedProductId] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [accountUser, setAccountUser] = useState<AccountUser | null>(null);
@@ -244,8 +246,9 @@ export default function App() {
 
   const handleAddPost = async (newPost: Post) => {
     await savePost(newPost);
-    setPosts((prevPosts) => [newPost, ...prevPosts]);
-    setSelectedPost(newPost);
+    const savedPost = { ...newPost, createdAt: Date.now() };
+    setPosts((prevPosts) => [savedPost, ...prevPosts]);
+    setSelectedPost(savedPost);
   };
 
   const handleUpdatePost = async (updatedPost: Post) => {
@@ -421,7 +424,7 @@ export default function App() {
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
-                  {videos.slice(0, 12).map((video) => (
+                  {videos.slice(0, 20).map((video) => (
                     <button
                       key={video.id}
                       type="button"
@@ -464,6 +467,18 @@ export default function App() {
               onSelectPost={handleSelectPost}
               featuredVideo={videos.find((video) => video.id === featuredVideoId) ?? videos[0]}
               onSelectVideo={handlePlayVideo}
+            />
+
+            <MixedContentFeed
+              posts={posts}
+              videos={videos}
+              products={products}
+              onSelectPost={handleSelectPost}
+              onSelectVideo={handlePlayVideo}
+              onSelectProduct={(product) => {
+                setRequestedProductId(product.id);
+                handleNavigate('shop');
+              }}
             />
 
             {products[0] && <section className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -548,43 +563,6 @@ export default function App() {
               </section>
             )}
 
-            {posts.length > 0 && (
-              <section className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 pb-8">
-                <div className="flex items-center justify-between border-b-2 border-slate-200 pb-2 mb-5">
-                  <h2 className="text-xl font-bold uppercase tracking-wider text-slate-900 font-condensed">Latest Stories</h2>
-                  <button
-                    onClick={() => handleNavigate('articles')}
-                    className="text-xs font-bold uppercase tracking-wider text-red-600 hover:text-red-700"
-                  >
-                    All articles
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                  {posts.slice(0, 4).map((post) => (
-                    <article
-                      key={post.id}
-                      onClick={() => handleSelectPost(post)}
-                      className="group cursor-pointer border border-slate-200 bg-white p-3 shadow-xs"
-                    >
-                      <div className="mb-3 aspect-[16/10] overflow-hidden bg-slate-100">
-                        <img
-                          src={post.image}
-                          alt={post.title}
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      </div>
-                      <h3 className="line-clamp-2 font-bold leading-snug text-slate-900 group-hover:text-red-600">
-                        {post.title}
-                      </h3>
-                      <p className="mt-2 text-xs text-slate-500">{post.date} · {post.author}</p>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
-
             {/* Mid Page Static Banner Ad */}
             <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8">
               <BannerAd type="mid" />
@@ -615,6 +593,8 @@ export default function App() {
         {currentView === 'shop' && (
           <ShopPage
             onNavigateHome={() => handleNavigate('home')}
+            initialProductId={requestedProductId}
+            onProductOpened={() => setRequestedProductId(null)}
             products={products}
             posts={posts}
             onSelectPost={handleSelectPost}

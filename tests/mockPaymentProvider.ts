@@ -33,7 +33,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
       payload.email !== 'daviskavenuke@gmail.com' ||
       payload.name !== 'Juma Hassan Shaibu' ||
       !/^255[67]\d{8}$/.test(payload.phone) ||
-      payload.amount !== 1500 ||
+      payload.amount !== 100 ||
       payload.currency !== 'TZS' ||
       !payload.transaction_id.startsWith('tx-') ||
       !payload.transaction_id

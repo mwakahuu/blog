@@ -302,6 +302,9 @@ app.post('/api/auth/logout', (request, response) => {
 const queryData = <T,>(sql: string): T[] =>
   (database.prepare(sql).all() as Array<{ data: string }>).map((row) => JSON.parse(row.data) as T);
 
+const timestampInMilliseconds = (timestamp: number): number =>
+  timestamp < 100_000_000_000 ? timestamp * 1000 : timestamp;
+
 const isComment = (value: unknown): value is Comment =>
   hasStringFields(value, ['id', 'author', 'date', 'content']);
 
@@ -1236,6 +1239,7 @@ app.get('/api/admin/videos', requireAdmin, (_request, response) => {
 });
 
 app.get('/api/admin/users', requireAdmin, (_request, response) => {
+  const now = Date.now();
   const users = database.prepare(`
     select u.id, u.username, u.status, u.created_at as createdAt,
       (
@@ -1245,9 +1249,26 @@ app.get('/api/admin/users', requireAdmin, (_request, response) => {
       ) as accessExpiresAt
     from users u
     order by u.created_at desc
-  `).all(Date.now(), Date.now());
+  `).all(now, now);
+  const summary = database.prepare(`
+    select
+      (select count(*) from users) as totalUsers,
+      (
+        select count(distinct e.user_id)
+        from entitlements e
+        join payments p on p.id = e.payment_id
+        where e.status = 'active' and e.starts_at <= ? and e.expires_at > ?
+          and p.status = 'completed' and p.provider != 'admin'
+          and p.user_id = e.user_id
+      ) as activePaidUsers,
+      (
+        select count(distinct p.user_id)
+        from payments p
+        where p.user_id is not null and p.status = 'completed' and p.provider != 'admin'
+      ) as paidUsersAllTime
+  `).get(now, now);
   response.setHeader('Cache-Control', 'private, no-store');
-  response.json(users);
+  response.json({ users, summary });
 });
 
 app.post('/api/admin/users/:id/access', requireAdmin, (request, response) => {
@@ -1469,8 +1490,16 @@ app.get('/api/videos/:id/stream', async (request, response) => {
 });
 
 app.get('/api/content', (_request, response) => {
-  const posts = queryData<Post>('select data from posts order by created_at desc');
-  const videos = queryData<VideoItem>('select data from videos order by created_at desc');
+  const postRows = database.prepare(`
+    select data, created_at as createdAt from posts order by created_at desc
+  `).all() as Array<{ data: string; createdAt: number }>;
+  const videoRows = database.prepare(`
+    select data, created_at as createdAt from videos order by created_at desc
+  `).all() as Array<{ data: string; createdAt: number }>;
+  const videos = videoRows.map(({ data, createdAt }) => {
+    const video = JSON.parse(data) as VideoItem;
+    return { ...video, createdAt: timestampInMilliseconds(createdAt) };
+  });
   const savedFeaturedVideo = database.prepare('select value from app_settings where key = ?')
     .get('featured_video_id') as { value: string } | undefined;
   const featuredVideoId = savedFeaturedVideo && videos.some((video) => video.id === savedFeaturedVideo.value)
@@ -1485,7 +1514,14 @@ app.get('/api/content', (_request, response) => {
     commentsByPost.set(row.post_id, postComments);
   }
   response.json({
-    posts: posts.map((post) => ({ ...post, comments: commentsByPost.get(post.id) ?? [] })),
+    posts: postRows.map(({ data, createdAt }) => {
+      const post = JSON.parse(data) as Post;
+      return {
+        ...post,
+        createdAt: timestampInMilliseconds(createdAt),
+        comments: commentsByPost.get(post.id) ?? [],
+      };
+    }),
     videos: videos.map(publicVideo),
     featuredVideoId,
     galleryImages: queryData<GalleryImage>('select data from gallery_images order by created_at desc'),
@@ -1517,7 +1553,7 @@ app.post('/api/content/import-local', requireAdmin, (request, response) => {
 
   const importLegacyContent = database.transaction(() => {
     for (const [index, post] of posts.entries()) {
-      const { comments = [], ...postData } = post;
+      const { comments = [], createdAt: _createdAt, ...postData } = post;
       database.prepare(`
         insert into posts (id, slug, data, created_at) values (?, ?, ?, ?)
         on conflict(id) do update set slug = excluded.slug, data = excluded.data
@@ -1529,10 +1565,11 @@ app.post('/api/content/import-local', requireAdmin, (request, response) => {
     }
     if (!videoCatalogReplaced) {
       for (const video of videos) {
+        const { createdAt: _createdAt, ...videoData } = video;
         database.prepare(`
           insert into videos (id, data) values (?, ?)
           on conflict(id) do update set data = excluded.data
-        `).run(video.id, JSON.stringify(video));
+        `).run(video.id, JSON.stringify(videoData));
       }
     }
     for (const image of galleryImages) {
@@ -1553,7 +1590,7 @@ app.post('/api/posts', requireAdmin, (request, response) => {
     response.status(400).json({ error: 'A post requires an id, title, slug, image, categories, and content.' });
     return;
   }
-  const { comments: _comments, ...storedPost } = post;
+  const { comments: _comments, createdAt: _createdAt, ...storedPost } = post;
   database.prepare(`
     insert into posts (id, slug, data, created_at) values (?, ?, ?, ?)
     on conflict(id) do update set slug = excluded.slug, data = excluded.data
@@ -1572,10 +1609,11 @@ app.post('/api/videos', requireAdmin, (request, response) => {
     response.status(400).json({ error: 'A video needs an id, title, thumbnail, description, and one valid video URL.' });
     return;
   }
+  const { createdAt: _createdAt, ...storedVideo } = video;
   database.prepare(`
     insert into videos (id, data) values (?, ?)
     on conflict(id) do update set data = excluded.data
-  `).run(video.id, JSON.stringify(video));
+  `).run(video.id, JSON.stringify(storedVideo));
   response.json({ success: true });
 });
 

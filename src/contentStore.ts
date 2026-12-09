@@ -45,6 +45,17 @@ export type AdminUser = {
   accessExpiresAt: number | null;
 };
 
+export type AdminUserSummary = {
+  totalUsers: number;
+  activePaidUsers: number;
+  paidUsersAllTime: number;
+};
+
+export type AdminUsersResponse = {
+  users: AdminUser[];
+  summary: AdminUserSummary;
+};
+
 const request = async <T,>(path: string, init?: RequestInit): Promise<T> => {
   const response = await fetch(`/api${path}`, {
     ...init,
@@ -79,7 +90,7 @@ export const fetchContent = () => request<ContentResponse>('/content');
 
 export const fetchAdminVideos = () => request<VideoItem[]>('/admin/videos');
 
-export const fetchAdminUsers = () => request<AdminUser[]>('/admin/users');
+export const fetchAdminUsers = () => request<AdminUsersResponse>('/admin/users');
 
 export const setAdminUserAccess = (userId: string, active: boolean) =>
   request<{ active: boolean; expiresAt: number | null }>(`/admin/users/${encodeURIComponent(userId)}/access`, {

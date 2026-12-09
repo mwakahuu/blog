@@ -345,7 +345,7 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
   });
   assert.equal(pendingResponse.status, 202);
   const pending = await pendingResponse.json() as { reference: string; amount: number };
-  assert.equal(pending.amount, 1500);
+  assert.equal(pending.amount, 100);
   assert.match(pending.reference, /^tx-/);
   const pendingStatus = await request(`/api/payments/status/${encodeURIComponent(pending.reference)}`);
   assert.equal(pendingStatus.status, 200);
@@ -488,7 +488,7 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
   const paymentRow = databaseForAssertions.prepare('select id, user_id, amount_tzs from payments where reference = ?')
     .get(paid.reference) as { id: string; user_id: string; amount_tzs: number };
   assert.equal(paymentRow.user_id, savedAccount.id);
-  assert.equal(paymentRow.amount_tzs, 1500);
+  assert.equal(paymentRow.amount_tzs, 100);
   assert.equal((databaseForAssertions.prepare('select user_id from entitlements where payment_id = ?')
     .get(paymentRow.id) as { user_id: string }).user_id, savedAccount.id);
   const entitlementCount = (databaseForAssertions.prepare('select count(*) as count from entitlements').get() as { count: number }).count;
@@ -576,15 +576,27 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
   const adminUsersResponse = await adminUserRequest('/api/admin/users');
   assert.equal(adminUsersResponse.status, 200);
   assert.equal(adminUsersResponse.headers.get('cache-control'), 'private, no-store');
-  const adminUsers = await adminUsersResponse.json() as Array<{
-    id: string;
-    username: string;
-    accessExpiresAt: number | null;
-  }>;
+  const adminUsersResult = await adminUsersResponse.json() as {
+    users: Array<{
+      id: string;
+      username: string;
+      accessExpiresAt: number | null;
+    }>;
+    summary: {
+      totalUsers: number;
+      activePaidUsers: number;
+      paidUsersAllTime: number;
+    };
+  };
+  const adminUsers = adminUsersResult.users;
+  const initialUserSummary = adminUsersResult.summary;
   const managedUser = adminUsers.find((user) => user.username === 'admin-managed');
   assert.ok(managedUser);
   assert.equal(managedUser.accessExpiresAt, null);
-  assert.equal(JSON.stringify(adminUsers).includes('password'), false);
+  assert.ok(initialUserSummary.totalUsers >= adminUsers.length);
+  assert.ok(initialUserSummary.activePaidUsers >= 1);
+  assert.ok(initialUserSummary.paidUsersAllTime >= 1);
+  assert.equal(JSON.stringify(adminUsersResult).includes('password'), false);
   assert.equal((await adminUserRequest(`/api/admin/users/${managedUser.id}/password`, {
     method: 'POST',
     body: JSON.stringify({ password: 'abc' }),
@@ -604,6 +616,9 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
   assert.equal(grant.active, true);
   assert.ok(grant.expiresAt > Date.now());
   assert.ok(grant.expiresAt - Date.now() <= 5 * 60 * 60 * 1000);
+  const summaryAfterAdminGrantResponse = await adminUserRequest('/api/admin/users');
+  const summaryAfterAdminGrant = (await summaryAfterAdminGrantResponse.json() as typeof adminUsersResult).summary;
+  assert.deepEqual(summaryAfterAdminGrant, initialUserSummary);
   const managedAccess = await fetch(`${origin}/api/access/status`, {
     headers: { Cookie: managedCookie },
   });
@@ -770,7 +785,7 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
     order_id: callbackOrder.provider_transaction_id,
     selcom_reference: 'test-reference',
     status: 'COMPLETED',
-    amount: 1500,
+    amount: 100,
     currency: 'TZS',
     channel: 'MPESA',
     phone: '255712345678',

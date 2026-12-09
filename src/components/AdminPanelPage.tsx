@@ -7,6 +7,7 @@ import {
   resetAdminUserPassword,
   setAdminUserAccess,
   type AdminUser,
+  type AdminUserSummary,
 } from '../contentStore';
 
 interface AdminPanelPageProps {
@@ -83,6 +84,7 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
   // Destination selection: 'articles' | 'videos' | 'gallery'
   const [postDestination, setPostDestination] = useState<'articles' | 'videos' | 'gallery' | 'products' | 'users'>('articles');
   const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
+  const [adminUserSummary, setAdminUserSummary] = useState<AdminUserSummary | null>(null);
   const [usersLoading, setUsersLoading] = useState(false);
   const [usersError, setUsersError] = useState('');
   const [usersMessage, setUsersMessage] = useState('');
@@ -95,8 +97,11 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
     let active = true;
     setUsersLoading(true);
     setUsersError('');
-    fetchAdminUsers().then((users) => {
-      if (active) setAdminUsers(users);
+    fetchAdminUsers().then((result) => {
+      if (active) {
+        setAdminUsers(result.users);
+        setAdminUserSummary(result.summary);
+      }
     }).catch((error: unknown) => {
       if (active) setUsersError(error instanceof Error ? error.message : 'Unable to load registered users.');
     }).finally(() => {
@@ -108,7 +113,9 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
   }, [isAdmin, postDestination]);
 
   const refreshAdminUsers = async () => {
-    setAdminUsers(await fetchAdminUsers());
+    const result = await fetchAdminUsers();
+    setAdminUsers(result.users);
+    setAdminUserSummary(result.summary);
   };
 
   const handleSetUserAccess = async (user: AdminUser, active: boolean) => {
@@ -1075,7 +1082,7 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
                   onChange={(event) => setVideoIsPremium(event.target.checked)}
                   className="h-5 w-5 accent-red-600"
                 />
-                Premium video (one 1,500 TZS payment unlocks every premium video for 5 hours)
+                Premium video (one 100 TZS payment unlocks every premium video for 5 hours)
               </label>
 
               <div className="flex items-center gap-4 pt-3">
@@ -1277,6 +1284,21 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
             </p>
             {usersError && <p className="mt-4 border border-red-200 bg-red-50 p-3 text-sm text-red-800" role="alert">{usersError}</p>}
             {usersMessage && <p className="mt-4 border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800" role="status">{usersMessage}</p>}
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {[
+              { label: 'Total registered users', value: adminUserSummary?.totalUsers },
+              { label: 'Paid packages active now', value: adminUserSummary?.activePaidUsers },
+              { label: 'Users paid (all time)', value: adminUserSummary?.paidUsersAllTime },
+            ].map((stat) => (
+              <div key={stat.label} className="border border-slate-200 bg-white p-5 shadow-md">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-500">{stat.label}</p>
+                <p className="mt-2 text-3xl font-extrabold text-slate-900">
+                  {usersLoading && stat.value === undefined ? '…' : stat.value?.toLocaleString() ?? '—'}
+                </p>
+              </div>
+            ))}
           </div>
 
           <div className="overflow-x-auto border border-slate-200 bg-white shadow-md">

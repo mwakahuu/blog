@@ -2,11 +2,12 @@
 
 **Repository:** `mwakahuu/blog`  
 **Audit date:** 2026-11-19  
+**Price update:** Following the audit, premium test checkout was changed to 100 TZS on 2026-11-19. References below to the original 1,500 TZS production price describe the audited source as it stood before that subsequent price change.
 **Scope:** Read-only source review, read-only inspection of the local SQLite schema, review of the project test suite, comparison with PalmPesa API v2 documentation, and a public read-only health/content request. No real payment was initiated. No application source, environment file, database, or VPS configuration was changed for this audit.
 
 ## Executive summary
 
-In the current source, an authenticated account starts a TZS 1,500 payment through `POST /api/payments/create`. Wakubwa associates the generated transaction reference with the authenticated user's database `user_id` before contacting PalmPesa. A PalmPesa HTTP 202 is recorded as pending—not paid. A later owner-authorized status poll or a callback fetches the authenticated PalmPesa status; only a matching `COMPLETED` status can transactionally mark the payment complete and insert or extend the user's entitlement for five hours. Premium playback and stream requests recheck that entitlement on the server.
+In the current source, an authenticated account starts a TZS 100 test payment through `POST /api/payments/create`. Wakubwa associates the generated transaction reference with the authenticated user's database `user_id` before contacting PalmPesa. A PalmPesa HTTP 202 is recorded as pending—not paid. A later owner-authorized status poll or a callback fetches the authenticated PalmPesa status; only a matching `COMPLETED` status can transactionally mark the payment complete and insert or extend the user's entitlement for five hours. Premium playback and stream requests recheck that entitlement on the server.
 
 The local integration tests exercise this path against a mock PalmPesa provider, including a callback and a late completion after expiry. They do **not** establish that the current code is deployed, that the live VPS token is valid, that PalmPesa can reach the callback, or that a real customer's mobile-money prompt completes successfully.
 
@@ -36,7 +37,7 @@ Relevant source files:
 2. The visitor selects a premium video. `VideosPage.handleSelectVideo` checks the current premium-access state. If there is no access, it opens the account modal for a signed-out visitor or the purchase modal for a signed-in visitor. See [`VideosPage.tsx`](../src/components/VideosPage.tsx#L206).
 3. The account modal offers create-account or login choices. Registration is submitted first; success switches the modal to login rather than automatically signing the new account in. Login creates the account session. See [`PremiumAccountModal.tsx`](../src/components/PremiumAccountModal.tsx#L31), [`contentStore.ts`](../src/contentStore.ts#L112), and [`server.ts`](../server.ts#L471).
 4. On login, the server verifies the bcrypt password hash and stores a hash of a random session token in `user_sessions`. The browser receives the opaque token in an HttpOnly cookie; the session is associated with `users.id`, not the password or phone number. See [`server.ts`](../server.ts#L224) and [`server.ts`](../server.ts#L523).
-5. The purchase dialog displays **TSh 1,500**, validates a Tanzanian number beginning with `06` or `07`, and requires an account. See [`VideosPage.tsx`](../src/components/VideosPage.tsx#L228) and [`VideosPage.tsx`](../src/components/VideosPage.tsx#L573).
+5. The purchase dialog displays **TSh 100**, validates a Tanzanian number beginning with `06` or `07`, and requires an account. See [`VideosPage.tsx`](../src/components/VideosPage.tsx#L228) and [`VideosPage.tsx`](../src/components/VideosPage.tsx#L573).
 6. `VideosPage.handleStartPayment` calls `createPremiumPayment(phone)`, which sends `POST /api/payments/create`. See [`contentStore.ts`](../src/contentStore.ts#L127).
 7. The backend identifies the account from `blog_user_session`, hashes the cookie token, looks up the matching non-expired `user_sessions` row, and obtains `user_id` from the joined `users` row. It does not trust a client-supplied user ID. See [`server.ts`](../server.ts#L184).
 8. The backend inserts a `payments` row linked to that `user_id`, then calls PalmPesa. The database row exists before the external request, allowing the same transaction reference to be retried if the outcome is ambiguous. See [`server.ts`](../server.ts#L996).
@@ -109,7 +110,7 @@ For login, `createUserSession(account.id, response)` stores the account's UUID `
 
 ### Frontend
 
-`VideosPage.handleStartPayment` checks that the signed-in account exists, validates `^0[67]\d{8}$`, guards against duplicate clicks, then calls `createPremiumPayment(phone)`. The UI shows `Lipia sasa · TSh 1,500`. The API wrapper sends only `{ phone }`; it does not send an account ID or amount. The amount is fixed server-side. See [`VideosPage.tsx`](../src/components/VideosPage.tsx#L228), [`VideosPage.tsx`](../src/components/VideosPage.tsx#L573), and [`contentStore.ts`](../src/contentStore.ts#L127).
+`VideosPage.handleStartPayment` checks that the signed-in account exists, validates `^0[67]\d{8}$`, guards against duplicate clicks, then calls `createPremiumPayment(phone)`. The UI shows `Lipia sasa · TSh 100`. The API wrapper sends only `{ phone }`; it does not send an account ID or amount. The amount is fixed server-side. See [`VideosPage.tsx`](../src/components/VideosPage.tsx#L228), [`VideosPage.tsx`](../src/components/VideosPage.tsx#L573), and [`contentStore.ts`](../src/contentStore.ts#L127).
 
 ### Backend identity and persistence
 
@@ -120,7 +121,7 @@ Before calling PalmPesa, it creates:
 - `payments.id`: a server-generated UUID.
 - `payments.reference`: `tx-${Date.now()}-${randomUUID()}`, used as Wakubwa's PalmPesa `transaction_id`.
 - `payments.provider`: `palmpesa`.
-- `payments.amount_tzs`: `PREMIUM_PRICE_TZS` (1500).
+- `payments.amount_tzs`: `PREMIUM_PRICE_TZS` (100 for current live testing).
 - `payments.currency`: `TZS`.
 - `payments.product_id`: `all-premium-5h`.
 - `payments.status`: `pending`.
@@ -144,7 +145,7 @@ Content-Type: application/json
 ```json
 {
   "transaction_id": "tx-<server-time>-<uuid>",
-  "amount": 1500,
+  "amount": 100,
   "currency": "TZS",
   "phone": "2557XXXXXXXX",
   "name": "<PALMPESA_CUSTOMER_NAME>",
@@ -224,7 +225,7 @@ Inside a SQLite transaction it rereads the payment, rejects already terminal sta
 
 The transaction changes `payments.status` to `completed`, sets `provider_status = 'COMPLETED'`, stores the PalmPesa order ID in `provider_transaction_id`, links `payments.entitlement_id`, and sets `confirmed_at`/`updated_at`. It inserts an `entitlements` row with `user_id`, `payment_id`, `status = 'active'`, `starts_at`, and `expires_at`, or updates an existing active entitlement's expiry. All writes are atomic.
 
-**Hypothetical example:** let `users.id = "101"` for username `davis123`. A payment is inserted with `payments.reference = "tx-<time>-<uuid>"`, `user_id = "101"`, amount 1500, and status pending. PalmPesa returns order `PALMPESA-123`; Wakubwa records it in `payments.provider_transaction_id`. Once the provider status API confirms matching `COMPLETED`, Wakubwa updates that payment and creates, for example:
+**Hypothetical example:** let `users.id = "101"` for username `davis123`. A payment is inserted with `payments.reference = "tx-<time>-<uuid>"`, `user_id = "101"`, amount 100, and status pending. PalmPesa returns order `PALMPESA-123`; Wakubwa records it in `payments.provider_transaction_id`. Once the provider status API confirms matching `COMPLETED`, Wakubwa updates that payment and creates, for example:
 
 ```text
 payments:
@@ -232,7 +233,7 @@ payments:
   reference             = "tx-<time>-<uuid>"       -- Wakubwa transaction_id
   provider_transaction_id = "PALMPESA-123"         -- PalmPesa order_id
   user_id               = "101"
-  amount_tzs            = 1500
+  amount_tzs            = 100
   status                = "completed"
   entitlement_id        = "<entitlement UUID>"
 
@@ -315,7 +316,7 @@ Comparison is against the official [PalmPesa Payments API v2 documentation](http
 |---|---|---|---|
 | Payment initiation | `POST /api/v2/async/payments`, Bearer token and JSON headers/body | Server calls the documented endpoint with Bearer, `Accept`, and `Content-Type` headers. | **PASS (code)** |
 | Unique transaction ID | Merchant-generated, unique up to 191 chars; reuse same ID for safe ambiguous retry | Timestamp + UUID reference with unique DB constraint; retry reuses pending reference. | **PASS (code)** |
-| Required payment fields | amount integer, `TZS`, phone, name, email, public HTTPS callback; optional remarks | Sends amount 1500, `TZS`, normalized phone, server config/default name/email, HTTPS callback, remarks. Customer override values are not format-validated. | **PASS (code) / PARTIAL (runtime values)** |
+| Required payment fields | amount integer, `TZS`, phone, name, email, public HTTPS callback; optional remarks | Sends amount 100 for current live testing, `TZS`, normalized phone, server config/default name/email, HTTPS callback, remarks. Customer override values are not format-validated. | **PASS (code) / PARTIAL (runtime values)** |
 | HTTP 202 meaning | Accepted only; does not mean paid | Stores order/status and returns pending; no entitlement at initiation. | **PASS (code)** |
 | Status handling | Only `COMPLETED` means paid; never fulfil on INITIATING/PENDING/AMBIGUOUS/EXPIRED | Only matched `COMPLETED` reaches `completePayment`; pending and non-paid statuses do not grant. | **PASS (code)** |
 | Payment status endpoint | `GET /api/v2/async/payments/{order_id}` with Bearer token and Accept header | `readPalmPesaPayment` performs this call, validates typed fields, and matches order/transaction/amount/currency. | **PASS (code)** |
@@ -363,4 +364,4 @@ The **source implementation of automatic paid access is coherent and mock-tested
 
 ## 14. Final answer
 
-If a user is logged in and PalmPesa successfully confirms their TZS 1,500 payment, Wakubwa resolves the HttpOnly account session to a `users.id`; saves that ID in the pending `payments.user_id` row before the provider call; and stores the generated transaction reference, PalmPesa order ID, amount, currency, and phone. On the authenticated status poll or callback, the backend matches the provider's `COMPLETED` status, transaction, order, amount, and currency to that exact row. `completePayment` then atomically marks the payment completed and inserts or extends an `entitlements` record with the same `user_id`, starting at confirmation time (or extending from an existing expiry) for five hours. `VideosPage` detects completion through polling and updates without a refresh. On any premium playback or stream request, the server resolves the same account and checks that user's entitlement is active and unexpired. Logout removes only the session; the entitlement remains attached to the account until its expiry. This is what the current **source and mock integration tests** show; the live VPS flow remains unverified until the deployment mismatch and real PalmPesa configuration/callback are checked.
+If a user is logged in and PalmPesa successfully confirms their TZS 100 test payment, Wakubwa resolves the HttpOnly account session to a `users.id`; saves that ID in the pending `payments.user_id` row before the provider call; and stores the generated transaction reference, PalmPesa order ID, amount, currency, and phone. On the authenticated status poll or callback, the backend matches the provider's `COMPLETED` status, transaction, order, amount, and currency to that exact row. `completePayment` then atomically marks the payment completed and inserts or extends an `entitlements` record with the same `user_id`, starting at confirmation time (or extending from an existing expiry) for five hours. `VideosPage` detects completion through polling and updates without a refresh. On any premium playback or stream request, the server resolves the same account and checks that user's entitlement is active and unexpired. Logout removes only the session; the entitlement remains attached to the account until its expiry. This is what the current **source and mock integration tests** show; the live VPS flow remains unverified until the deployment mismatch and real PalmPesa configuration/callback are checked.

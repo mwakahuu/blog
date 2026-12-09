@@ -347,7 +347,7 @@ export const VideosPage: React.FC<VideosPageProps> = ({
                   <button type="button" onClick={openPurchase}>Lipia kutazama video zote</button>
                 </div>
               ) : playbackUrl ? (
-                <HlsVideoPlayer key={`${selectedVideo.id}-${playbackRetry}-${playbackUrl}`} src={playbackUrl} title={selectedVideo.title} poster={selectedVideo.thumbnail} mediaType={playbackFormat} />
+                <HlsVideoPlayer key={`${selectedVideo.id}-${playbackRetry}-${playbackUrl}`} src={playbackUrl} title={selectedVideo.title} poster={selectedVideo.thumbnail} mediaType={playbackFormat} autoPlay />
               ) : playbackError ? (
                 <div className="catalog-video-player-message" role="status">
                   <span>{playbackError}</span>
@@ -570,7 +570,7 @@ export const VideosPage: React.FC<VideosPageProps> = ({
                   type="submit"
                   disabled={paymentPhase === 'starting'}
                 >
-                  {paymentPhase === 'starting' ? <><LoaderCircle className="animate-spin" size={18} /> Inatuma...</> : 'Lipia sasa · TSh 1,500'}
+                  {paymentPhase === 'starting' ? <><LoaderCircle className="animate-spin" size={18} /> Inatuma...</> : 'Lipia sasa · TSh 100'}
                 </button>
               </form>
             )}
@@ -581,7 +581,7 @@ export const VideosPage: React.FC<VideosPageProps> = ({
                 referrerPolicy="no-referrer"
               />
             </div>
-            <small>Malipo ya TSh 1,500 yanafungua video zote za premium kwa saa 5. Akaunti inahitajika.</small>
+            <small>Malipo ya TSh 100 yanafungua video zote za premium kwa saa 5. Akaunti inahitajika.</small>
           </section>
         </div>
       )}

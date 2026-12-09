@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { Post, ShopProduct } from '../types';
 import { Sidebar } from './Sidebar';
-import { getWhatsAppUrl, WHATSAPP_PHONE_DISPLAY } from '../whatsapp';
+import { getWhatsAppUrl } from '../whatsapp';
+import { ShopProductCard } from './ShopProductCard';
 
 interface ShopPageProps {
   onNavigateHome: () => void;
+  initialProductId?: string | null;
+  onProductOpened: () => void;
   products: ShopProduct[];
   posts: Post[];
   onSelectPost: (post: Post) => void;
@@ -12,6 +15,8 @@ interface ShopPageProps {
 }
 
 export const ShopPage: React.FC<ShopPageProps> = ({
+  initialProductId,
+  onProductOpened,
   products,
   posts,
   onSelectPost,
@@ -24,6 +29,15 @@ export const ShopPage: React.FC<ShopPageProps> = ({
     setSelectedProduct(product);
     setActiveImage(product.image);
   };
+
+  useEffect(() => {
+    if (!initialProductId) return;
+    const product = products.find((candidate) => candidate.id === initialProductId);
+    if (!product) return;
+    setSelectedProduct(product);
+    setActiveImage(product.image);
+    onProductOpened();
+  }, [initialProductId, onProductOpened, products]);
 
   const handleAgiza = (product: ShopProduct) => {
     const options = product.features.length ? `\nChaguo: ${product.features.join(', ')}` : '';
@@ -54,61 +68,14 @@ export const ShopPage: React.FC<ShopPageProps> = ({
           </div>
 
           <div className="catalog-items-grid">
-            {products.map((product) => {
-              const productVideos = product.videoUrls?.length
-                ? product.videoUrls
-                : product.videoUrl ? [product.videoUrl] : [];
-
-              return (
-                <article
-                  key={product.id}
-                  className="catalog-item-card group"
-                >
-                  <button
-                  type="button"
-                  onClick={() => openProduct(product)}
-                  className="catalog-item-image"
-                  aria-label={`Tazama picha na maelezo ya ${product.title}`}
-                  >
-                  <img
-                    src={product.image}
-                    alt={product.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  {productVideos.length > 0 && (
-                    <span className="absolute bottom-2 left-2 bg-black/75 text-white text-[10px] px-1.5 py-1">
-                      Ina video
-                    </span>
-                  )}
-                  </button>
-
-                  <div className="catalog-item-content">
-                  <button
-                    type="button"
-                    onClick={() => openProduct(product)}
-                    className="catalog-item-title"
-                  >
-                    {product.title}
-                  </button>
-                  <p className="text-xs text-slate-600 line-clamp-2 leading-snug">
-                    {product.description}
-                  </p>
-                  <div className="catalog-item-footer">
-                    <span className="catalog-price">{product.priceLabel}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleAgiza(product)}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] uppercase tracking-wide px-2.5 py-1.5 transition-colors cursor-pointer shrink-0"
-                      title={`Agiza kupitia WhatsApp ${WHATSAPP_PHONE_DISPLAY}`}
-                    >
-                      Agiza
-                    </button>
-                  </div>
-                  </div>
-                </article>
-              );
-            })}
+            {products.map((product) => (
+              <ShopProductCard
+                key={product.id}
+                product={product}
+                onOpen={openProduct}
+                onOrder={handleAgiza}
+              />
+            ))}
           </div>
         </section>
 

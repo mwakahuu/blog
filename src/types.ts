@@ -8,6 +8,7 @@ export interface Comment {
 
 export interface Post {
   id: string;
+  createdAt?: number;
   title: string;
   slug: string;
   categories: string[];
@@ -58,6 +59,7 @@ export interface CartItem {
 
 export interface VideoItem {
   id: string;
+  createdAt?: number;
   title: string;
   category?: string;
   duration: string;
