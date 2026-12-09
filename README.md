@@ -77,7 +77,7 @@ This project needs the Express server in `server.ts` and a persistent SQLite dat
 
 ## Premium video payments
 
-In **Admin Panel → Videos**, mark each new or edited video as Free or Premium. Videos are free by default. Premium checkout currently costs 100 TZS for live testing and grants the signed-in account access to all premium videos for five hours from provider confirmation. Viewers create an account with a unique username and a 4–10-character password (any characters are allowed) before checkout; free browsing and free videos remain available without signing in. Enter a Tanzanian mobile number beginning with `06` or `07`.
+In **Admin Panel → Videos**, mark each new or edited video as Free or Premium. Videos are free by default. Premium checkout costs 1,500 TZS and grants the signed-in account access to every premium video for five hours from provider confirmation. Free videos remain available without payment, so an active package unlocks the complete video catalog. Viewers create an account with a unique username and a 4–10-character password (any characters are allowed) before checkout. Enter a Tanzanian mobile number beginning with `06` or `07`. Any payment already pending from before a price change is safely retried and confirmed at its original stored amount; all new payments use the current 1,500 TZS price.
 
 The server creates payments through PalmPesa v2's `POST https://palmpesa.co.tz/api/v2/async/payments` endpoint using the private API token and sends `transaction_id`, the fixed TZS amount, normalized Tanzanian mobile number, customer details, and the callback URL. It stores PalmPesa's returned `order_id`, then checks that order with `GET https://palmpesa.co.tz/api/v2/async/payments/{order_id}`. A `202 Accepted`, `INITIATING`, `PENDING`, or `AMBIGUOUS` response is not proof of payment. Only an authenticated provider response confirming `COMPLETED` grants access.
 
@@ -101,7 +101,7 @@ PALMPESA_CUSTOMER_NAME=Juma Hassan Shaibu
 PREMIUM_MEDIA_PROTECTION_CONFIRMED=false
 ```
 
-The viewer flow polls PalmPesa's authenticated v2 order-status endpoint. PalmPesa posts event notifications to the configured public HTTPS callback URL; the server matches the event ID, transaction, order, amount, and currency, then verifies current status through PalmPesa before applying an update. The checkout amount is currently 100 TZS for live testing. Closing the checkout dialog leaves payment confirmation running; use **Ghairi ombi na ujaribu tena** to stop monitoring and dismiss a pending request. Abandoned payments do not prevent the account from starting another checkout.
+The viewer flow polls PalmPesa's authenticated v2 order-status endpoint. PalmPesa posts event notifications to the configured public HTTPS callback URL; the server matches the event ID, transaction, order, amount, and currency, then verifies current status through PalmPesa before applying an update. The checkout amount is 1,500 TZS. Closing the checkout dialog leaves payment confirmation running; use **Ghairi ombi na ujaribu tena** to stop monitoring and dismiss a pending request. Abandoned payments do not prevent the account from starting another checkout.
 
 ### PalmPesa production checklist
 

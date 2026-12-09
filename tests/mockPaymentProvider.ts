@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { PREMIUM_PRICE_TZS } from '../src/premiumAccess';
 
 const transactions = new Map<string, {
   transactionId: string;
@@ -33,7 +34,8 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
       payload.email !== 'daviskavenuke@gmail.com' ||
       payload.name !== 'Juma Hassan Shaibu' ||
       !/^255[67]\d{8}$/.test(payload.phone) ||
-      payload.amount !== 100 ||
+      (payload.amount !== PREMIUM_PRICE_TZS &&
+        !(payload.amount === 100 && payload.transaction_id === 'tx-legacy-price-retry')) ||
       payload.currency !== 'TZS' ||
       !payload.transaction_id.startsWith('tx-') ||
       !payload.transaction_id

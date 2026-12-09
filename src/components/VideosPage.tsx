@@ -11,6 +11,7 @@ import {
   type AccountUser,
   type PremiumAccessStatus,
 } from '../contentStore';
+import { PREMIUM_PRICE_TZS } from '../premiumAccess';
 import { HlsVideoPlayer } from './HlsVideoPlayer';
 import { PremiumAccountModal } from './PremiumAccountModal';
 import { getWhatsAppUrl } from '../whatsapp';
@@ -151,7 +152,9 @@ export const VideosPage: React.FC<VideosPageProps> = ({
           setPaymentReference(null);
           return;
         }
-        setPaymentMessage('Thibitisha ombi la malipo kwenye simu yako. Tunakagua hali ya malipo...');
+        setPaymentMessage(payment.amount === PREMIUM_PRICE_TZS
+          ? 'Thibitisha ombi la malipo kwenye simu yako. Tunakagua hali ya malipo...'
+          : `Ombi lako la awali la TSh ${payment.amount.toLocaleString()} bado linasubiri. Thibitisha ombi hilo kwenye simu yako.`);
       } catch (error) {
         if (!active) return;
         if (import.meta.env.DEV) console.warn('[payment-debug] Status check failed; continuing to poll.', error);
@@ -570,7 +573,7 @@ export const VideosPage: React.FC<VideosPageProps> = ({
                   type="submit"
                   disabled={paymentPhase === 'starting'}
                 >
-                  {paymentPhase === 'starting' ? <><LoaderCircle className="animate-spin" size={18} /> Inatuma...</> : 'Lipia sasa · TSh 100'}
+                  {paymentPhase === 'starting' ? <><LoaderCircle className="animate-spin" size={18} /> Inatuma...</> : 'Lipia sasa · TSh 1,500'}
                 </button>
               </form>
             )}
@@ -581,7 +584,7 @@ export const VideosPage: React.FC<VideosPageProps> = ({
                 referrerPolicy="no-referrer"
               />
             </div>
-            <small>Malipo ya TSh 100 yanafungua video zote za premium kwa saa 5. Akaunti inahitajika.</small>
+            <small>Malipo ya TSh 1,500 yanafungua video zote za premium kwa saa 5. Akaunti inahitajika.</small>
           </section>
         </div>
       )}

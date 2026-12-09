@@ -25,9 +25,9 @@ test('accepts only local Tanzanian mobile numbers beginning with 06 or 07', () =
 });
 
 test('normalizes provider TZS amounts returned as either numbers or digit strings', () => {
-  assert.equal(PREMIUM_PRICE_TZS, 100);
-  assert.equal(normalizeTzsAmount(100), 100);
-  assert.equal(normalizeTzsAmount('100'), 100);
+  assert.equal(PREMIUM_PRICE_TZS, 1500);
+  assert.equal(normalizeTzsAmount(1500), 1500);
+  assert.equal(normalizeTzsAmount('1500'), 1500);
   assert.equal(normalizeTzsAmount(1500), 1500);
   assert.equal(normalizeTzsAmount('1500'), 1500);
   assert.equal(normalizeTzsAmount(' 1500 '), 1500);

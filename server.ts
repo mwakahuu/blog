@@ -1040,6 +1040,7 @@ app.post('/api/payments/create', sameOriginBrowserRequest, limitPaymentCreation,
     return;
   }
 
+  const paymentAmount = pendingPayment?.amount_tzs ?? PREMIUM_PRICE_TZS;
   const paymentId = pendingPayment?.id ?? randomUUID();
   const reference = pendingPayment?.reference ?? `tx-${Date.now()}-${randomUUID()}`;
   if (!pendingPayment) {
@@ -1052,7 +1053,7 @@ app.post('/api/payments/create', sameOriginBrowserRequest, limitPaymentCreation,
 
   const payload = {
     transaction_id: reference,
-    amount: PREMIUM_PRICE_TZS,
+    amount: paymentAmount,
     currency: 'TZS',
     phone,
     name: palmPesaConfig.customerName,
@@ -1092,7 +1093,7 @@ app.post('/api/payments/create', sameOriginBrowserRequest, limitPaymentCreation,
       body.success !== true ||
       !providerPayment ||
       providerPayment.transaction_id !== reference ||
-      providerPayment.amount !== PREMIUM_PRICE_TZS ||
+      providerPayment.amount !== paymentAmount ||
       providerPayment.currency !== 'TZS'
     ) {
       if (result.ok || result.status >= 500) {
@@ -1136,7 +1137,7 @@ app.post('/api/payments/create', sameOriginBrowserRequest, limitPaymentCreation,
       update payments set provider_transaction_id = ?, provider_status = ?, updated_at = ? where id = ?
     `).run(providerPayment.order_id, providerPayment.status, Date.now(), paymentId);
     lastPalmPesaStatusChecks.delete(providerPayment.order_id);
-    response.status(202).json({ reference, status: 'pending', amount: PREMIUM_PRICE_TZS, currency: 'TZS' });
+    response.status(202).json({ reference, status: 'pending', amount: paymentAmount, currency: 'TZS' });
   } catch (error) {
     console.error('[payment-error] PalmPesa could not be reached.', error instanceof Error ? error.message : 'Unknown error.');
     response.status(503).json({
@@ -1229,6 +1230,7 @@ app.get('/api/payments/status/:reference', async (request, response) => {
   }
   response.json({
     status,
+    amount: payment.amount_tzs,
     accessActive: Boolean(entitlement),
     expiresAt: entitlement ? new Date(entitlement.expires_at).toISOString() : null,
   });

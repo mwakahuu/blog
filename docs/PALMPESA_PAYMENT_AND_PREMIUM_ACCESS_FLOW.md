@@ -2,7 +2,7 @@
 
 **Repository:** `mwakahuu/blog`  
 **Audit date:** 2026-11-19  
-**Price update:** Following the audit, premium test checkout was changed to 100 TZS on 2026-11-19. References below to the original 1,500 TZS production price describe the audited source as it stood before that subsequent price change.
+**Current price:** Premium checkout is 1,500 TZS. The audit's 100 TZS references describe a temporary test price that has since been retired. Payments already pending retain their stored original amount for safe retry and confirmation; new payments use the current price.
 **Scope:** Read-only source review, read-only inspection of the local SQLite schema, review of the project test suite, comparison with PalmPesa API v2 documentation, and a public read-only health/content request. No real payment was initiated. No application source, environment file, database, or VPS configuration was changed for this audit.
 
 ## Executive summary
@@ -37,7 +37,7 @@ Relevant source files:
 2. The visitor selects a premium video. `VideosPage.handleSelectVideo` checks the current premium-access state. If there is no access, it opens the account modal for a signed-out visitor or the purchase modal for a signed-in visitor. See [`VideosPage.tsx`](../src/components/VideosPage.tsx#L206).
 3. The account modal offers create-account or login choices. Registration is submitted first; success switches the modal to login rather than automatically signing the new account in. Login creates the account session. See [`PremiumAccountModal.tsx`](../src/components/PremiumAccountModal.tsx#L31), [`contentStore.ts`](../src/contentStore.ts#L112), and [`server.ts`](../server.ts#L471).
 4. On login, the server verifies the bcrypt password hash and stores a hash of a random session token in `user_sessions`. The browser receives the opaque token in an HttpOnly cookie; the session is associated with `users.id`, not the password or phone number. See [`server.ts`](../server.ts#L224) and [`server.ts`](../server.ts#L523).
-5. The purchase dialog displays **TSh 100**, validates a Tanzanian number beginning with `06` or `07`, and requires an account. See [`VideosPage.tsx`](../src/components/VideosPage.tsx#L228) and [`VideosPage.tsx`](../src/components/VideosPage.tsx#L573).
+5. The purchase dialog displays **TSh 1,500**, validates a Tanzanian number beginning with `06` or `07`, and requires an account. See [`VideosPage.tsx`](../src/components/VideosPage.tsx#L228) and [`VideosPage.tsx`](../src/components/VideosPage.tsx#L573).
 6. `VideosPage.handleStartPayment` calls `createPremiumPayment(phone)`, which sends `POST /api/payments/create`. See [`contentStore.ts`](../src/contentStore.ts#L127).
 7. The backend identifies the account from `blog_user_session`, hashes the cookie token, looks up the matching non-expired `user_sessions` row, and obtains `user_id` from the joined `users` row. It does not trust a client-supplied user ID. See [`server.ts`](../server.ts#L184).
 8. The backend inserts a `payments` row linked to that `user_id`, then calls PalmPesa. The database row exists before the external request, allowing the same transaction reference to be retried if the outcome is ambiguous. See [`server.ts`](../server.ts#L996).
@@ -110,7 +110,7 @@ For login, `createUserSession(account.id, response)` stores the account's UUID `
 
 ### Frontend
 
-`VideosPage.handleStartPayment` checks that the signed-in account exists, validates `^0[67]\d{8}$`, guards against duplicate clicks, then calls `createPremiumPayment(phone)`. The UI shows `Lipia sasa · TSh 100`. The API wrapper sends only `{ phone }`; it does not send an account ID or amount. The amount is fixed server-side. See [`VideosPage.tsx`](../src/components/VideosPage.tsx#L228), [`VideosPage.tsx`](../src/components/VideosPage.tsx#L573), and [`contentStore.ts`](../src/contentStore.ts#L127).
+`VideosPage.handleStartPayment` checks that the signed-in account exists, validates `^0[67]\d{8}$`, guards against duplicate clicks, then calls `createPremiumPayment(phone)`. The UI shows `Lipia sasa · TSh 1,500`. The API wrapper sends only `{ phone }`; it does not send an account ID or amount. The amount is fixed server-side. See [`VideosPage.tsx`](../src/components/VideosPage.tsx#L228), [`VideosPage.tsx`](../src/components/VideosPage.tsx#L573), and [`contentStore.ts`](../src/contentStore.ts#L127).
 
 ### Backend identity and persistence
 
@@ -121,7 +121,7 @@ Before calling PalmPesa, it creates:
 - `payments.id`: a server-generated UUID.
 - `payments.reference`: `tx-${Date.now()}-${randomUUID()}`, used as Wakubwa's PalmPesa `transaction_id`.
 - `payments.provider`: `palmpesa`.
-- `payments.amount_tzs`: `PREMIUM_PRICE_TZS` (100 for current live testing).
+- `payments.amount_tzs`: `PREMIUM_PRICE_TZS` (1,500 TZS).
 - `payments.currency`: `TZS`.
 - `payments.product_id`: `all-premium-5h`.
 - `payments.status`: `pending`.
@@ -233,7 +233,7 @@ payments:
   reference             = "tx-<time>-<uuid>"       -- Wakubwa transaction_id
   provider_transaction_id = "PALMPESA-123"         -- PalmPesa order_id
   user_id               = "101"
-  amount_tzs            = 100
+  amount_tzs            = 1500
   status                = "completed"
   entitlement_id        = "<entitlement UUID>"
 

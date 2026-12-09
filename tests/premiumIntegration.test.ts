@@ -114,23 +114,23 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
     assert.equal(video.thumbnail, `https://covers.test/${index + 1}.jpg`);
     if (index === 0) assert.equal(video.channelName, 'MagazineSpare TV Broadcast');
   }
-  const premiumVideos = rows.slice(0, 2).map((row, index) => {
+  const premiumVideos = rows.slice(0, 3).map((row, index) => {
     const video = JSON.parse(row.data) as Record<string, unknown>;
     video.isPremium = true;
     video.videoUrl = `https://cdn.test/video-${index + 1}/playlist.m3u8`;
     database.prepare('update videos set data = ? where id = ?').run(JSON.stringify(video), row.id);
     return row.id;
   });
-  const freeVideoId = rows[2].id;
-  const freeVideo = JSON.parse(rows[2].data) as Record<string, unknown>;
+  const freeVideoId = rows[3].id;
+  const freeVideo = JSON.parse(rows[3].data) as Record<string, unknown>;
   freeVideo.videoUrl = 'https://vz-test-1.b-cdn.net/free-video/playlist.m3u8';
   database.prepare('update videos set data = ? where id = ?').run(JSON.stringify(freeVideo), freeVideoId);
-  const cloudinaryVideoId = rows[3].id;
-  const cloudinaryVideo = JSON.parse(rows[3].data) as Record<string, unknown>;
+  const cloudinaryVideoId = rows[4].id;
+  const cloudinaryVideo = JSON.parse(rows[4].data) as Record<string, unknown>;
   cloudinaryVideo.videoUrl = 'https://res.cloudinary.com/test/video/upload/sample.mp4';
   database.prepare('update videos set data = ? where id = ?').run(JSON.stringify(cloudinaryVideo), cloudinaryVideoId);
-  const malformedVideoId = rows[4].id;
-  const malformedVideo = JSON.parse(rows[4].data) as Record<string, unknown>;
+  const malformedVideoId = rows[5].id;
+  const malformedVideo = JSON.parse(rows[5].data) as Record<string, unknown>;
   malformedVideo.videoUrl = 'sthttps//vhttps://kayatan.cc/video.mp4z-6aac71b9.b-cdn.net/playlist.m3u8ream.mux.com/highest.mp4';
   database.prepare('update videos set data = ? where id = ?').run(JSON.stringify(malformedVideo), malformedVideoId);
   database.close();
@@ -345,7 +345,7 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
   });
   assert.equal(pendingResponse.status, 202);
   const pending = await pendingResponse.json() as { reference: string; amount: number };
-  assert.equal(pending.amount, 100);
+  assert.equal(pending.amount, 1500);
   assert.match(pending.reference, /^tx-/);
   const pendingStatus = await request(`/api/payments/status/${encodeURIComponent(pending.reference)}`);
   assert.equal(pendingStatus.status, 200);
@@ -454,8 +454,16 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
   assert.equal(playback.format, 'hls');
   assert.ok(playback.url.startsWith('/api/videos/'));
   assert.doesNotMatch(playback.url, /cdn\.test/);
-  assert.equal((await request(`/api/videos/${premiumVideos[1]}/playback`)).status, 200);
+  for (const videoId of premiumVideos) {
+    assert.equal((await request(`/api/videos/${videoId}/playback`)).status, 200);
+  }
 
+  for (const [index, videoId] of premiumVideos.entries()) {
+    const streamResponse = await request(
+      `/api/videos/${videoId}/stream?resource=${encodeURIComponent(`/video-${index + 1}/playlist.m3u8`)}`,
+    );
+    assert.equal(streamResponse.status, 200);
+  }
   const playlistResponse = await request(`/api/videos/${premiumVideos[0]}/stream?resource=%2Fvideo-1%2Fplaylist.m3u8`);
   const playlist = await playlistResponse.text();
   assert.equal(playlistResponse.status, 200);
@@ -488,7 +496,7 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
   const paymentRow = databaseForAssertions.prepare('select id, user_id, amount_tzs from payments where reference = ?')
     .get(paid.reference) as { id: string; user_id: string; amount_tzs: number };
   assert.equal(paymentRow.user_id, savedAccount.id);
-  assert.equal(paymentRow.amount_tzs, 100);
+  assert.equal(paymentRow.amount_tzs, 1500);
   assert.equal((databaseForAssertions.prepare('select user_id from entitlements where payment_id = ?')
     .get(paymentRow.id) as { user_id: string }).user_id, savedAccount.id);
   const entitlementCount = (databaseForAssertions.prepare('select count(*) as count from entitlements').get() as { count: number }).count;
@@ -507,8 +515,10 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
   assert.equal(premiumCookie, '');
   assert.equal((await (await request('/api/access/status')).json() as { active: boolean }).active, false);
   assert.equal((await request(`/api/payments/status/${encodeURIComponent(paid.reference)}`)).status, 404);
-  const otherPlayback = await request(`/api/videos/${premiumVideos[0]}/playback`);
-  assert.equal(otherPlayback.status, 403, await otherPlayback.clone().text());
+  for (const videoId of premiumVideos) {
+    const otherPlayback = await request(`/api/videos/${videoId}/playback`);
+    assert.equal(otherPlayback.status, 403, await otherPlayback.clone().text());
+  }
   assert.equal((await request('/api/account/logout', {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
@@ -519,6 +529,27 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
   });
   accountCookie = davisCookie;
   assert.match(otherCookie, /^blog_user_session=/);
+
+  const legacyPendingReference = 'tx-legacy-price-retry';
+  databaseForAssertions.prepare(`
+    insert into payments
+      (id, reference, provider, amount_tzs, currency, product_id, status, created_at, updated_at, user_id, phone_number)
+    values ('legacy-pending-payment', ?, 'palmpesa', 100, 'TZS', 'all-premium-5h', 'pending', ?, ?, ?, '255712345678')
+  `).run(legacyPendingReference, Date.now(), Date.now(), savedAccount.id);
+  const legacyRetryResponse = await request('/api/payments/create', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone: '0712345678' }),
+  });
+  assert.equal(legacyRetryResponse.status, 202);
+  assert.equal((await legacyRetryResponse.json() as { reference: string; amount: number }).amount, 100);
+  const legacyRetryStatus = await request(
+    `/api/payments/status/${encodeURIComponent(legacyPendingReference)}`,
+  );
+  assert.equal(legacyRetryStatus.status, 200);
+  const legacyRetryResult = await legacyRetryStatus.json() as { status: string; amount: number };
+  assert.equal(legacyRetryResult.status, 'completed');
+  assert.equal(legacyRetryResult.amount, 100);
 
   const extensionResponse = await request('/api/payments/create', {
     method: 'POST',
@@ -785,7 +816,7 @@ test('PalmPesa purchases grant five-hour access and authorize every premium stre
     order_id: callbackOrder.provider_transaction_id,
     selcom_reference: 'test-reference',
     status: 'COMPLETED',
-    amount: 100,
+    amount: 1500,
     currency: 'TZS',
     channel: 'MPESA',
     phone: '255712345678',

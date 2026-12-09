@@ -29,6 +29,7 @@ export type PremiumAccessStatus = {
 
 export type PremiumPaymentStatus = {
   status: 'pending' | 'completed' | 'failed' | 'cancelled' | 'refunded';
+  amount: number;
   accessActive: boolean;
   expiresAt: string | null;
 };
